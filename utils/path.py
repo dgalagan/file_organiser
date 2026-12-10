@@ -12,7 +12,7 @@ def is_parent(path: str, of_path: str) -> bool:
     if not is_path(path):
         raise ValueError(f"Provided path '{path}' does not exists")
     elif not is_path(of_path):
-        raise ValueError(f"Provided path '{of_path}' does not exists")
+        raise ValueError(f"Provided path '{of_path}' does not exist")
     common_path = get_common_path([path, of_path]) 
     return path == common_path and path != of_path
 
@@ -42,22 +42,39 @@ def get_parents(path: str, start: str | None = None) -> Iterator[str]:
     # rel path: HDD Data\\1_uniques (rel to D:\\) -> final loop iter -> head = "", tail = "HDD Data"
 
     # if trailing \\ left D:\\HDD Data\\1_uniques\\: head = "D:\\HDD Data\\1_uniques", tail = ""
-    
-    if start is not None:
-        if not is_parent(start, path):
-            raise ValueError(f"{start} must be an ancestor of {path}")
-        start = os.path.normpath(start) # remove trailing slashes
-    
+    # os.path.normpath return "." which is current directory for input ""
+
+    path = os.path.normpath(path) # remove trailing slashes
     is_abs = os.path.isabs(path)
-    current = os.path.normpath(path) # remove trailing slashes
+
+    if start:
+        start = os.path.normpath(start) # remove trailing slashes
+        if not is_parent(start, path):
+            return
+        
+    current = path
     while current:
         head, tail = os.path.split(current)
+        
+        # head reaches start
+        if head == start:
+            yield head
+            break
+
         if is_abs:
-            if not tail or head == start:
+            if not tail: # or head == start
+                # yield start # start listed in parents
                 break
+            # elif head == start:
+            #     yield head # start listed in parents
+            #     break
         else:
-            if not head or head == start:
+            if not head: # or head == start
+                # yield start # start listed in parents
                 break
+            # elif head == start:
+            #     yield head # start listed in parents
+            #     break
         current = head
         yield head
 
@@ -167,30 +184,6 @@ def is_empty(path:str) -> bool:
     if not is_dir(path):
         raise NotADirectoryError(f"Provided path '{path}' is not a dir")
     return not os.listdir(path)
-
-def tree_depth(path: str) -> int:
-    if not is_dir(path):
-        raise NotADirectoryError(f"Provided path '{path}' is not a dir")
-    
-    return max(
-        depth_from_path(root, path)
-        for root, _ , _ in os.walk(path)
-    )
-
-def iter_dir_tree(path: str, start_depth: int = 0, target_depth: int = 0) -> Iterator[tuple[int, str, str]]: # depth starting index 0 vs 1 ?
-    
-    if not is_dir(path):
-        raise NotADirectoryError(f"Provided path '{path}' is not a dir")
-    
-    for root, dirs, files in os.walk(path):
-        
-        current_depth = depth_from_path(root, path)
-
-        if current_depth >= target_depth:
-            dirs[:] = []
-
-        if current_depth >= start_depth:
-            yield current_depth, root, files
 
 def remove_dir(path: str) -> bool:
     try:

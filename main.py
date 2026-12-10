@@ -1,15 +1,15 @@
 import argparse
-from cli.components import bool_summary, search_count, tqdm_bar
-from cli.tokens import Ansi
+from cli.components import bool_summary, tqdm_bar
 from constants import OUTPUT_DIR_PATH, REGISTER_PATH, METADATA_PATH, EXTENSION_MAP_PATH, DIR_SCHEMA_PATH
 from core.cache import Cache
 from core.col_names import ColNames, dest, label, dup
 from core.col_filter_presets import  metadata_filter, date_filter
+from core.dir_tree import DirTree
 from core.parser import DateParser
 from core.exif import Exif
 from core.pipelines import add_unique_filename, add_file_path, add_os_stat, add_file_id, consolidate_file_ext, assemble_dest_dir, add_image_country, add_n_worksheets, add_earliest_year, add_duplicate_check, add_labels, add_file_hash
 from dataclasses import dataclass
-from dataframe.predicate import Condition, AllRows, And
+from dataframe.predicate import Condition, And
 from dataframe.write import CSVWriter, JSONWriter
 from dataframe.load import JSONLoader
 import time
@@ -18,9 +18,8 @@ import pandas as pd
 from reverse_geocoder import RGeocoder
 from tqdm import tqdm
 from utils.checks import ensure_not_empty, ensure_valid, ensure_drive_space
-from utils.prompts import request_move_approval, request_depth, MenuActions
-from utils.strings import color
-from utils.path import get_parents, iter_dir_tree, tree_depth, depth_from_drive, path_depth, is_parent, is_dir, is_empty, move, copy, remove_dir
+from utils.prompts import request_move_approval, request_depth
+from utils.path import  path_depth, depth_from_path, move, copy, remove_dir, get_parents, parse_filename
 from utils.json import load_json, save_json
 
 ###############################
@@ -32,6 +31,8 @@ from utils.json import load_json, save_json
 # [info] with shutil.copy2 atime and ctime updated, mtime preserved
 # [info] CacheKey blends inodedev, inode
 # [info] File Category becomes primary key and will be used as base dir hierarchy dimension under which all other dimensions will be stored
+# [info] level-position on the global ruler (levels from drive)
+# [info] depth- subtree depth below dir (dir itself = 0)
 
 # [scan_directories] instead of os.walk(), create recursion based on os.scandir()
 # [scan_directories] try while loop / stack approach
@@ -89,16 +90,6 @@ class Config:
     csv_writer: CSVWriter
     dir_schema: dict[str, list[tuple[str, bool]]]
 
-@dataclass
-class DirLoc:
-    level: int # position on the global ruler (levels from drive)
-    depth: int # subtree depth below dir (dir itself = 0)
-
-@dataclass
-class DirProcessingConfig:
-    start_depth: int #  next layer following the layers covered by a parent (dir = 0)
-    target_depth: int # level to which the dir is traversed (0 = dir only)
-
 ###############################
 ########### HELPERS ###########
 ###############################
@@ -110,120 +101,8 @@ def latest_run_id() -> str:
         raise ValueError("No runs to restore")
     return run_id
 
-def inspect_directories(dir_paths: list[str]) -> dict[str, DirLoc]:
-    dir_loc_map: dict[str, DirLoc] = {}
-    for dir_path in dir_paths:
-        if not is_dir(dir_path) or is_empty(dir_path):
-            continue
-        dir_loc_map[dir_path] = DirLoc(
-            level = depth_from_drive(dir_path),
-            depth = tree_depth(dir_path)
-        )
-    return dir_loc_map
-
-def show_directories_tree(dir_loc_map: dict[str, DirLoc], coverage_bar: dict[str, str] = None) -> None:
-    # Sort by path name
-    dir_loc_map = dict(sorted(dir_loc_map.items(), key=lambda item: item[0]))
-    # Handle depth bar
-    coverage_bar = coverage_bar or {}
-    # Containers
-    dir_structure: list[str] = []
-    seen_paths: list[str] = []
-    
-    # Execution
-    for path, dir_loc in dir_loc_map.items():
-        # Check parents in seen
-        parent = None
-        parent_lvl = -1
-        parent_count = 0
-        for seen_path in seen_paths:
-            seen_lvl = dir_loc_map[seen_path].level
-            if is_parent(seen_path, path):
-                parent_count += 1
-                if seen_lvl > parent_lvl:
-                    parent, parent_lvl = seen_path, seen_lvl
-        depth = dir_loc.depth
-        bar = coverage_bar.get(path, (depth + 1) * "|")
-        pad = " " * max(0, 20 - (depth + 1))
-        if parent:
-            rel_path = os.path.relpath(path, parent)
-            dir_structure.append(f"{bar}{pad}{parent_count * '  '}|_{rel_path}")
-        else:
-            dir_structure.append(f"{bar}{pad}{path}")
-        seen_paths.append(path)
-
-    # Print tree
-    print("\n".join(dir_structure))
-
-def build_processing_configs(dir_loc_map: dict[str, DirLoc]) -> dict[str, DirProcessingConfig]: # dependency: prompt_depth() 
-    # Sort by path name
-    dir_loc_map = dict(sorted(dir_loc_map.items(), key=lambda item: item[0]))
-    # Depth bar colors
-    input_color = Ansi.ISLAMIC_GREEN
-    covered_color = Ansi.MENTHOL
-    uncovered_color = Ansi.GRAY
-    # Containers
-    dir_config_map: dict[str, DirProcessingConfig] = {}
-    coverage_bar: dict[str, str] = {}
-
-    print(f"\nInput tree")
-    show_directories_tree(dir_loc_map)
-
-    print("\n".join(["\nSelect processing depth", f"  [blank]  skip", f"  [Ctrl+C] abort\n"]))
-    interrupt = False
-    for path, dir_loc in dir_loc_map.items():
-        lvl = dir_loc.level
-        depth = dir_loc.depth
-        # Find deepest processed ancestor.
-        parent_lvl, parent_target_depth = -1, -1
-        for processed_path, dir_config in dir_config_map.items():
-            processed_path_lvl = dir_loc_map[processed_path].level
-            if is_parent(processed_path, path) and processed_path_lvl > parent_lvl:
-                parent_lvl, parent_target_depth = processed_path_lvl, dir_config.target_depth
-        # Estimate how many layers were covered by parent 
-        covered_depth = -1
-        if parent_lvl >= 0:
-            parent_target_lvl = parent_lvl + parent_target_depth
-            child_max_lvl = lvl + depth
-            if parent_target_lvl >= lvl:
-                if parent_target_lvl < child_max_lvl:
-                    covered_depth = parent_target_lvl - lvl
-                else:
-                    coverage_bar[path] = color("|" * (depth + 1), covered_color)
-                    continue
-        # Generate bar for interrupt case 
-        if interrupt:
-            covered = color("|" * covered_depth, covered_color)
-            uncovered = color('|' * (depth - covered_depth), uncovered_color)
-            coverage_bar[path] = covered + uncovered
-            continue
-        # Get user input
-        depth_range = [covered_depth + 1, depth]
-        target_depth, in_action = request_depth(path, depth_range)
-        # Generate bar for user input
-        covered = color("|" * (covered_depth + 1), covered_color)
-        if target_depth >= 0:
-            user = color("|" * (target_depth - covered_depth), input_color)
-            uncovered = color('|' * (depth - target_depth), uncovered_color)
-        else:
-            user = ''
-            uncovered = color('|' * (depth - covered_depth), uncovered_color)
-        coverage_bar[path] = covered + user + uncovered
-
-        match in_action:
-            case MenuActions.SKIP:
-                continue
-            case MenuActions.SUCCESS:
-                dir_config_map[path] = DirProcessingConfig(start_depth=covered_depth + 1, target_depth=target_depth)
-            case MenuActions.INTERRUPT:
-                interrupt = True
-
-    ensure_not_empty(dir_config_map, name="src roots")
-
-    print(f"\nTree with selected depth")
-    show_directories_tree(dir_loc_map, coverage_bar)
-    
-    return dir_config_map
+def find_parents(paths: list[str]) -> dict[str: list[str]]:
+    return {path: [parent for parent in get_parents(path) if parent in paths] for path in paths}
 
 def collect_intermediate_dirs(files_df: pd.DataFrame) -> list[str]:
     rm_input = zip(files_df[ColNames.ROOT], files_df[ColNames.FILE_PATH])
@@ -397,10 +276,6 @@ def organise(
     # Validate that the requested operation is supported
     ensure_valid(op_name, OPERATIONS)
 
-    # Normalize incoming passes
-    src_roots = list({os.path.normpath(src_root) for src_root in src_roots})
-    dest_root = os.path.normpath(dest_root)
-
     # Load cache
     register, metadata = config.register, config.metadata
     # Clear cache tables if requested
@@ -411,37 +286,103 @@ def organise(
     exif = config.exif
     # Load dir schema
     dir_schema = config.dir_schema
+    ref_df = config.ref.set_index(ColNames.FILE_EXT)
 
-    # Validate and select source roots
-    root_locs = inspect_directories(src_roots)
+    # Normalize incoming paths
+    src_roots = list(set(os.path.normpath(src_root) for src_root in src_roots))
+    dest_root = os.path.normpath(dest_root)
+    is_reorganise = src_roots == [dest_root]
+    
+    # Relate the source dirs to each other by their paths alone: going up a path
+    # needs no disk access, while finding children would require walking the disk.
+    # Each source dir maps to its ancestors among the source dirs, nearest first.
+    parents_lookup: dict[str, list[str]] = find_parents(src_roots)
+    roots: list[str] = [path for path, parents in parents_lookup.items() if not parents]
+    root_trees: dict[str, DirTree] = {root: DirTree(root) for root in roots}
+    ordered = {path: parents for path, parents in sorted(parents_lookup.items(), key=lambda parents: parents[0])}
 
-    if len(src_roots) == 1 and src_roots[0] == dest_root:
-        processing_configs = {path: DirProcessingConfig(start_depth=0, target_depth=dir_loc.depth) for path, dir_loc in root_locs.items()}
-    else:
-        processing_configs = build_processing_configs(root_locs)
+    files_df = pd.DataFrame(columns=[ColNames.ROOT, ColNames.FILE_PATH])
+    for path, parents in ordered.items():
+        root = parents[-1] if parents else path
+        tree = root_trees[root]
+        subtree_files = tree.subtree_files(path)
+        new_filepaths = set(subtree_files).difference(set(files_df.loc[files_df[ColNames.ROOT].isin(parents), ColNames.FILE_PATH]))
+        
+        if not new_filepaths:
+            continue
 
-    # Extract files to process
-    # print(f"{repeat('_', tbl1_w)}")
-    search_summary = []
-    file_records = []
-    total_files = 0
-    for path, path_config in processing_configs.items():
-        n_files = 0
-        for depth, dirpath, filenames in iter_dir_tree(path, path_config.start_depth, path_config.target_depth):
-            for filename in filenames:
-                file_records.append((path, path_config.target_depth, dirpath, depth, filename))
-                n_files += 1
-        total_files += n_files
-        search_summary.append(search_count(desc="Files found",  path=path, n=n_files))
-    print("\n".join(search_summary))
-    # search_status(desc="Total", n=total_files, cell_widths=tbl1_col_w)
-    ensure_not_empty(file_records, name="files")
+        # Group files by ext
+        by_ext: dict[str, list[str]] = {}
+        for filepath in new_filepaths:
+            extension = parse_filename(os.path.basename(filepath))[1].upper()
+            by_ext.setdefault(extension, []).append(filepath)
+
+        # Add unknown ext to ref df with default category "Other"
+        mapped_ext = ref_df.index.values
+        unknown_by_ext = {ext: filepaths for ext, filepaths in by_ext.items() if ext not in mapped_ext}
+        if unknown_by_ext:
+            update_ref_df = pd.DataFrame({ColNames.FILE_CATEGORY: ["Other"] * len(unknown_by_ext)}, index=unknown_by_ext.keys())
+            ref_df = pd.concat([ref_df, update_ref_df])
+
+        # Select files per provided category else proceed with All
+        if file_categories:
+            required_ext = ref_df.loc[ref_df[ColNames.FILE_CATEGORY].isin(file_categories)].index
+            required_by_ext = {ext: filepaths for ext, filepaths in by_ext.items() if ext in required_ext}
+        else:
+            required_by_ext = by_ext
+        
+        new_filepaths = sum(required_by_ext.values(), [])
+
+        if not new_filepaths:
+            continue
+
+        # Group files by depth
+        by_depth: dict[str, list[str]] = {}
+        for filepath in new_filepaths:
+            filedir = os.path.dirname(filepath)
+            depth = depth_from_path(filedir, path)
+            by_depth.setdefault(depth, []).append(filepath)
+
+        # Select depth to process
+        try:
+            print(path)
+            # no user input needed for reorganise flow
+            if is_reorganise:
+                files_to_process = sum(by_depth.values(), [])
+            else:
+                user_depth = request_depth(by_depth)
+
+                if user_depth is None:
+                    print("Directory skipped")
+                    continue
+
+                files_to_process = [filepath for depth in range(user_depth + 1) for filepath in by_depth.get(depth, [])]
+
+            path_df = pd.DataFrame(files_to_process, columns=[ColNames.FILE_PATH])
+            path_df[ColNames.ROOT] = path
+            files_df = pd.concat([files_df, path_df], ignore_index=True)
+        except KeyboardInterrupt:
+            print("Input stopped. Remaining directories skipped")
+            break
+
+        # df instead of dicts
+        parent_files = files_df.loc[files_df[ColNames.ROOT].isin(parents), ColNames.FILE_PATH]
+        subtree_files_df = pd.DataFrame(subtree_files, columns=[ColNames.FILE_PATH])
+        subtree_files_df = subtree_files_df.loc[~subtree_files_df[ColNames.FILE_PATH].isin(parent_files)]
+        subtree_files_df[ColNames.FILE_EXT] = subtree_files_df[ColNames.FILE_PATH].apply(lambda filepath: parse_filename(os.path.basename(filepath))[1].upper())
+        subtree_files_df = subtree_files_df.merge(ref_df[ColNames.FILE_CATEGORY], how="left", left_on=ColNames.FILE_EXT, right_index=True)
+        subtree_files_df = subtree_files_df.loc[subtree_files_df[ColNames.FILE_CATEGORY].isin(file_categories)]
+        subtree_files_df["Depth"] = subtree_files_df[ColNames.FILE_PATH].apply(lambda filepath: depth_from_path(filepath, path) - 1)
+        subtree_files_df = subtree_files_df.loc[subtree_files_df["Depth"].isin(list(range(user_depth + 1)))]
+        # df instead of dicts
+
+
+    ensure_not_empty(files_df, name="files")
 
     # Pre-processing
-    files_df = pd.DataFrame(file_records, columns=[ColNames.ROOT, ColNames.ROOT_PROCESSING_DEPTH, ColNames.FILE_DIR_PATH, ColNames.FILE_DIR_DEPTH, ColNames.FILE_NAME])
     files_df[ColNames.EXIF_ARGS] = "".join(EXIFTOOL_ARGS)
     files_df[dest(ColNames.ROOT)] = dest_root
-    files_df = add_file_path([ColNames.FILE_DIR_PATH, ColNames.FILE_NAME], ColNames.FILE_PATH).run(files_df)
+    files_df[ColNames.FILE_NAME] = files_df[ColNames.FILE_PATH].apply(os.path.basename)
     files_df = add_os_stat(
         src_col=dest(ColNames.ROOT),
         stat_to_dest_cols = {
@@ -459,7 +400,7 @@ def organise(
     ).run(files_df)
     files_df = add_file_id([ColNames.INODE_DEV, ColNames.INODE], ColNames.FILE_ID).run(files_df)
     files_df = files_df.set_index(ColNames.FILE_ID, drop=False)
-    
+
     # Identify new and changed files
     in_cache = register.data.loc[register.data.index.intersection(files_df.index)]
     date_match = files_df[ColNames.MODIFIED_AT].eq(in_cache[ColNames.MODIFIED_AT])
@@ -494,10 +435,10 @@ def organise(
     files_df = consolidate_file_ext([ColNames.FILE_TYPE_EXT, ColNames.FILE_NAME], ColNames.CONSOLIDATED_EXT).run(files_df)
     files_df = files_df.merge(config.ref[[ColNames.FILE_EXT, ColNames.FILE_CATEGORY]], how="left", left_on=ColNames.CONSOLIDATED_EXT, right_on=ColNames.FILE_EXT)
     files_df[ColNames.FILE_CATEGORY] = files_df[ColNames.FILE_CATEGORY].fillna("Other")
-    category_mask = (Condition(ColNames.FILE_CATEGORY, "isin", file_categories) if file_categories else AllRows()).apply(files_df)
-    files_df = files_df.loc[category_mask]
-    print(bool_summary(category_mask, desc="Filter category", label={True: "selected", False: "filtered"}))
-    ensure_not_empty(files_df, name="files")
+    # category_mask = (Condition(ColNames.FILE_CATEGORY, "isin", file_categories) if file_categories else AllRows()).apply(files_df)
+    # files_df = files_df.loc[category_mask]
+    # print(bool_summary(category_mask, desc="Filter category", label={True: "selected", False: "filtered"}))
+    # ensure_not_empty(files_df, name="files")
 
     # Resolve dest dir schema
     for cat in files_df[ColNames.FILE_CATEGORY].unique():

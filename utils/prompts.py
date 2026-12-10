@@ -1,15 +1,9 @@
 from cli.components import Colored, Ansi
 from cli.tokens import Icon
-from enum import StrEnum, auto
 import sys
 
 WARNING_ICON = Colored(text=Icon.WARNING, color_code=Ansi.YELLOW)
 PROMPT_ICON = Colored(text=Icon.GREATERTHAN, color_code=Ansi.CYAN)
-
-class MenuActions(StrEnum):
-    SKIP = auto()
-    SUCCESS = auto()
-    INTERRUPT = auto()
 
 def invalid_input() -> str:
     return "Invalid input"
@@ -19,25 +13,23 @@ def request_move_approval() -> None:
     if response != 'y':
         sys.exit(0)
 
-def request_depth(dir_path: str, depth_range: list[int]) -> tuple[int, StrEnum]: # dependency: build_processing_configs()
+def request_depth(files_by_depth: dict[int, list[str]]) -> int | None:
+    for depth, filepaths in sorted(files_by_depth.items()):
+        print(f"Depth {depth}, # files {len(filepaths)}")
 
-    range_str = f"{depth_range[0]}-{depth_range[1]}" if depth_range[0] != depth_range[1] else depth_range[0]
-
+    min_depth = min(files_by_depth.keys())
+    max_depth = max(files_by_depth.keys())
+    
     while True:
         try:
-            prompt_msg = f"{PROMPT_ICON}{range_str:^7}"
-            offset = len(prompt_msg) - PROMPT_ICON.invisible
-            processing_depth = input(f"{prompt_msg}{dir_path}\n{" "*offset}\\__depth: ")
+            processing_depth = input(f"{PROMPT_ICON} Select target depth (blank-skip, Ctrl+C-finish):")
             if processing_depth == "":
-                return -1, MenuActions.SKIP
+                return None
             processing_depth = int(processing_depth)
-            if depth_range[0] <= processing_depth <= depth_range[1]:
-                return processing_depth, MenuActions.SUCCESS
-            print(f"{" "*offset}{invalid_input()}")
+            if min_depth <= processing_depth <= max_depth:
+                return processing_depth
+            print(f"Depth must be a number between {min_depth} to {max_depth}")
             continue
         except ValueError:
-            print(f"{" "*offset}{invalid_input()}")
+            print(f"Depth must be a number between {min_depth} to {max_depth}")
             continue
-        except KeyboardInterrupt:
-            print()
-            return -1, MenuActions.INTERRUPT
