@@ -15,6 +15,6 @@ registry_filter = NameFilter([ColNames.INODE_DEV, ColNames.ROOT, ColNames.FILE_P
 metadata_filter = CombinedFilter(
     [
         date_filter,
-        NameFilter([ColNames.FILE_TYPE_EXT, ColNames.EXIF_MODEL, ColNames.EXIF_GPS_LATITUDE, ColNames.EXIF_GPS_LONGITUDE, ColNames.XML_HEADING_PAIRS])
+        NameFilter([ColNames.EXIF_FILE_EXT, ColNames.EXIF_MODEL, ColNames.EXIF_GPS_LATITUDE, ColNames.EXIF_GPS_LONGITUDE, ColNames.XML_HEADING_PAIRS])
     ]
 )

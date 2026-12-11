@@ -1,13 +1,13 @@
 import argparse
 from cli.components import bool_summary, tqdm_bar
-from constants import OUTPUT_DIR_PATH, REGISTER_PATH, METADATA_PATH, EXTENSION_MAP_PATH, DIR_SCHEMA_PATH
+from settings.constants import OUTPUT_DIR_PATH, REGISTER_PATH, METADATA_PATH, EXT_TO_CATEGORY_PATH, DIR_SCHEMA_PATH
 from core.cache import Cache
 from core.col_names import ColNames, dest, label, dup
 from core.col_filter_presets import  metadata_filter, date_filter
 from core.dir_tree import DirTree
 from core.parser import DateParser
 from core.exif import Exif
-from core.pipelines import add_unique_filename, add_file_path, add_os_stat, add_file_id, consolidate_file_ext, assemble_dest_dir, add_image_country, add_n_worksheets, add_earliest_year, add_duplicate_check, add_labels, add_file_hash
+from core.pipelines import add_unique_filename, add_file_path, add_os_stat, add_file_id, assemble_dest_dir, add_image_country, add_n_worksheets, add_earliest_year, add_duplicate_check, add_labels, add_file_hash
 from dataclasses import dataclass
 from dataframe.predicate import Condition, And
 from dataframe.write import CSVWriter, JSONWriter
@@ -41,7 +41,6 @@ from utils.json import load_json, save_json
 # [df] in Combined filter if selected empty return AllCols
 # [df] ensure coherence of dtypes between different steps in df processing
 # [df] check read csv encoding cp852 for ref table read
-# [categories] validate literal list against ref table
 
 # add
 # [Category 1]
@@ -58,20 +57,11 @@ EXIFTOOL_ARGS = ["-j", "-G", "-all", "--File:Directory"]
 EXIFTOOL_ENCODING = "utf-8"
 EXIFTOOL_BATCH_SIZE = 50
 
-DEFAULT_DIMENSIONS = [
-    dest(ColNames.ROOT),
-    ColNames.FILE_CATEGORY
-]
-CALCULATED_DIMENSIONS = [
-    label(dup(ColNames.FILE_HASH)),
-    ColNames.EARLIEST_YEAR,
-    ColNames.IMAGE_COUNTRY,
-    ColNames.WORKSHEETS_COUNT
-]
-OPERATIONS = {
-    "copy": copy,
-    "move": move
-}
+FALLBACK_CATEGORY = "Other"
+
+DEFAULT_DIMENSIONS = [ColNames.FILE_CATEGORY]
+CALCULATED_DIMENSIONS = [label(dup(ColNames.FILE_HASH)), ColNames.EARLIEST_YEAR, ColNames.IMAGE_COUNTRY, ColNames.WORKSHEETS_COUNT]
+OPERATIONS = {"copy": copy, "move": move}
 REGISTRY_SCHEMA = {
     ColNames.INODE_DEV: "int64",
     ColNames.ROOT: "str",
@@ -101,8 +91,9 @@ def latest_run_id() -> str:
         raise ValueError("No runs to restore")
     return run_id
 
-def find_parents(paths: list[str]) -> dict[str: list[str]]:
+def collect_parents(paths: list[str]) -> dict[str: list[str]]:
     return {path: [parent for parent in get_parents(path) if parent in paths] for path in paths}
+
 
 def collect_intermediate_dirs(files_df: pd.DataFrame) -> list[str]:
     rm_input = zip(files_df[ColNames.ROOT], files_df[ColNames.FILE_PATH])
@@ -296,93 +287,60 @@ def organise(
     # Relate the source dirs to each other by their paths alone: going up a path
     # needs no disk access, while finding children would require walking the disk.
     # Each source dir maps to its ancestors among the source dirs, nearest first.
-    parents_lookup: dict[str, list[str]] = find_parents(src_roots)
-    roots: list[str] = [path for path, parents in parents_lookup.items() if not parents]
-    root_trees: dict[str, DirTree] = {root: DirTree(root) for root in roots}
+    parents_lookup: dict[str, list[str]] = collect_parents(src_roots)
+    root_trees: dict[str, DirTree] = {src_root: DirTree(src_root) for src_root, parents in parents_lookup.items() if not parents}
     ordered = {path: parents for path, parents in sorted(parents_lookup.items(), key=lambda parents: parents[0])}
 
-    files_df = pd.DataFrame(columns=[ColNames.ROOT, ColNames.FILE_PATH])
+    files_df = pd.DataFrame()
     for path, parents in ordered.items():
         root = parents[-1] if parents else path
         tree = root_trees[root]
+
         subtree_files = tree.subtree_files(path)
-        new_filepaths = set(subtree_files).difference(set(files_df.loc[files_df[ColNames.ROOT].isin(parents), ColNames.FILE_PATH]))
-        
-        if not new_filepaths:
-            continue
+        subtree_files_df = pd.DataFrame(subtree_files, columns=[ColNames.FILE_PATH])
+        subtree_files_df = subtree_files_df.loc[~subtree_files_df[ColNames.FILE_PATH].isin(files_df.get(ColNames.FILE_PATH, pd.Series()))]
+        subtree_files_df[ColNames.ROOT] = path
+        subtree_files_df[ColNames.FILE_DIR_PATH] = subtree_files_df[ColNames.FILE_PATH].apply(os.path.dirname)
+        subtree_files_df[ColNames.FILE_DIR_DEPTH] = subtree_files_df[ColNames.FILE_PATH].apply(lambda filepath: depth_from_path(filepath, path))
+        subtree_files_df[ColNames.FILE_NAME] = subtree_files_df[ColNames.FILE_PATH].apply(os.path.basename)
+        subtree_files_df[ColNames.FILE_EXT] = subtree_files_df[ColNames.FILE_PATH].apply(lambda filepath: parse_filename(os.path.basename(filepath))[1].upper())
+        subtree_files_df = subtree_files_df.merge(ref_df[ColNames.FILE_CATEGORY], how="left", left_on=ColNames.FILE_EXT, right_index=True)
+        subtree_files_df[ColNames.FILE_CATEGORY] = subtree_files_df[ColNames.FILE_CATEGORY].fillna(FALLBACK_CATEGORY)
 
-        # Group files by ext
-        by_ext: dict[str, list[str]] = {}
-        for filepath in new_filepaths:
-            extension = parse_filename(os.path.basename(filepath))[1].upper()
-            by_ext.setdefault(extension, []).append(filepath)
-
-        # Add unknown ext to ref df with default category "Other"
-        mapped_ext = ref_df.index.values
-        unknown_by_ext = {ext: filepaths for ext, filepaths in by_ext.items() if ext not in mapped_ext}
-        if unknown_by_ext:
-            update_ref_df = pd.DataFrame({ColNames.FILE_CATEGORY: ["Other"] * len(unknown_by_ext)}, index=unknown_by_ext.keys())
-            ref_df = pd.concat([ref_df, update_ref_df])
-
-        # Select files per provided category else proceed with All
         if file_categories:
-            required_ext = ref_df.loc[ref_df[ColNames.FILE_CATEGORY].isin(file_categories)].index
-            required_by_ext = {ext: filepaths for ext, filepaths in by_ext.items() if ext in required_ext}
-        else:
-            required_by_ext = by_ext
-        
-        new_filepaths = sum(required_by_ext.values(), [])
+            subtree_files_df = subtree_files_df.loc[subtree_files_df[ColNames.FILE_CATEGORY].isin(file_categories)]
 
-        if not new_filepaths:
+        if subtree_files_df.empty:
             continue
 
-        # Group files by depth
-        by_depth: dict[str, list[str]] = {}
-        for filepath in new_filepaths:
-            filedir = os.path.dirname(filepath)
-            depth = depth_from_path(filedir, path)
-            by_depth.setdefault(depth, []).append(filepath)
+        if is_reorganise:
+            files_df = pd.concat([files_df, subtree_files_df], ignore_index=True)
+            continue
 
         # Select depth to process
         try:
-            print(path)
-            # no user input needed for reorganise flow
-            if is_reorganise:
-                files_to_process = sum(by_depth.values(), [])
-            else:
-                user_depth = request_depth(by_depth)
+            by_depth = subtree_files_df.groupby([ColNames.ROOT, ColNames.FILE_DIR_DEPTH])[ColNames.FILE_PATH].count()
+            print(by_depth)
+            user_depth = request_depth(by_depth.index.get_level_values(ColNames.FILE_DIR_DEPTH))
 
-                if user_depth is None:
-                    print("Directory skipped")
-                    continue
+            if user_depth is None:
+                print("Directory skipped")
+                continue
+                
+            subtree_files_df = subtree_files_df.loc[subtree_files_df[ColNames.FILE_DIR_DEPTH].isin(list(range(user_depth + 1)))]
+            files_df = pd.concat([files_df, subtree_files_df], ignore_index=True)
 
-                files_to_process = [filepath for depth in range(user_depth + 1) for filepath in by_depth.get(depth, [])]
-
-            path_df = pd.DataFrame(files_to_process, columns=[ColNames.FILE_PATH])
-            path_df[ColNames.ROOT] = path
-            files_df = pd.concat([files_df, path_df], ignore_index=True)
         except KeyboardInterrupt:
-            print("Input stopped. Remaining directories skipped")
+            print("Remaining directories skipped")
             break
 
-        # df instead of dicts
-        parent_files = files_df.loc[files_df[ColNames.ROOT].isin(parents), ColNames.FILE_PATH]
-        subtree_files_df = pd.DataFrame(subtree_files, columns=[ColNames.FILE_PATH])
-        subtree_files_df = subtree_files_df.loc[~subtree_files_df[ColNames.FILE_PATH].isin(parent_files)]
-        subtree_files_df[ColNames.FILE_EXT] = subtree_files_df[ColNames.FILE_PATH].apply(lambda filepath: parse_filename(os.path.basename(filepath))[1].upper())
-        subtree_files_df = subtree_files_df.merge(ref_df[ColNames.FILE_CATEGORY], how="left", left_on=ColNames.FILE_EXT, right_index=True)
-        subtree_files_df = subtree_files_df.loc[subtree_files_df[ColNames.FILE_CATEGORY].isin(file_categories)]
-        subtree_files_df["Depth"] = subtree_files_df[ColNames.FILE_PATH].apply(lambda filepath: depth_from_path(filepath, path) - 1)
-        subtree_files_df = subtree_files_df.loc[subtree_files_df["Depth"].isin(list(range(user_depth + 1)))]
-        # df instead of dicts
-
-
     ensure_not_empty(files_df, name="files")
+
+    # Save extensions under Other
 
     # Pre-processing
     files_df[ColNames.EXIF_ARGS] = "".join(EXIFTOOL_ARGS)
     files_df[dest(ColNames.ROOT)] = dest_root
-    files_df[ColNames.FILE_NAME] = files_df[ColNames.FILE_PATH].apply(os.path.basename)
     files_df = add_os_stat(
         src_col=dest(ColNames.ROOT),
         stat_to_dest_cols = {
@@ -407,7 +365,7 @@ def organise(
     size_match = files_df[ColNames.SIZE].eq(in_cache[ColNames.SIZE])
     args_match = files_df[ColNames.EXIF_ARGS].eq(in_cache[ColNames.EXIF_ARGS])
     found = date_match | size_match | args_match # True for cached and unchanged
-    print(bool_summary(found, desc="Check cache"))
+    print(bool_summary(found, desc="Check cache", label={True: "found", False: "not found"}))
 
     if not found.all():
 
@@ -430,50 +388,37 @@ def organise(
     # Enrich files with exif metadata
     metadata_cols = metadata_filter.select(metadata.data.columns)
     files_df = files_df.merge(metadata.data[metadata_cols], how="left", left_index=True, right_index=True)
-    
-    # Get file categories from ref
-    files_df = consolidate_file_ext([ColNames.FILE_TYPE_EXT, ColNames.FILE_NAME], ColNames.CONSOLIDATED_EXT).run(files_df)
-    files_df = files_df.merge(config.ref[[ColNames.FILE_EXT, ColNames.FILE_CATEGORY]], how="left", left_on=ColNames.CONSOLIDATED_EXT, right_on=ColNames.FILE_EXT)
-    files_df[ColNames.FILE_CATEGORY] = files_df[ColNames.FILE_CATEGORY].fillna("Other")
-    # category_mask = (Condition(ColNames.FILE_CATEGORY, "isin", file_categories) if file_categories else AllRows()).apply(files_df)
-    # files_df = files_df.loc[category_mask]
-    # print(bool_summary(category_mask, desc="Filter category", label={True: "selected", False: "filtered"}))
-    # ensure_not_empty(files_df, name="files")
+    # files_df = files_df.merge(ref_df[ColNames.FILE_CATEGORY], how="left", left_on=ColNames.EXIF_FILE_EXT, right_index=True)
+    # files_df[ColNames.FILE_CATEGORY] = files_df[ColNames.FILE_CATEGORY].fillna(FALLBACK_CATEGORY)
 
     # Resolve dest dir schema
-    for cat in files_df[ColNames.FILE_CATEGORY].unique():
-        enabled_dims = [dim for dim, enabled in dir_schema.get(cat, {}).items() if enabled]
-        category_cond = Condition(ColNames.FILE_CATEGORY, "eq", cat)
-        for dim in enabled_dims:
-            if dim in CALCULATED_DIMENSIONS:
+    subsets = []
+    for cat, subset_df in files_df.groupby(ColNames.FILE_CATEGORY):
+        required_dims = [dim for dim, enabled in dir_schema.get(cat, {}).items() if enabled]
+        required_dims.insert(0, ColNames.FILE_CATEGORY)
+        for dim in required_dims:
+            feature = subset_df.get(dim, pd.Series())
+            if feature.empty:
                 if dim == label(dup(ColNames.FILE_HASH)):
                     dup_size = dup(ColNames.SIZE)
                     dup_hash = dup(ColNames.FILE_HASH)
 
-                    is_dup_size = And([category_cond, Condition(dup_size, "eq", True)])
-                    is_dup_hash = And([category_cond, Condition(dup_hash, "eq", True)])
-                    is_unique_hash = And([category_cond, Condition(dup_hash, "ne", True)])
-                    label_to_cond = {"dup": is_dup_hash, "unique": is_unique_hash}
-
-                    files_df = add_duplicate_check(ColNames.SIZE, dup_size, category_cond, keep=False).run(files_df)
-                    files_df = add_file_hash(ColNames.FILE_PATH, ColNames.FILE_HASH, is_dup_size).run(files_df)
-                    files_df = add_duplicate_check(ColNames.FILE_HASH, dup_hash, category_cond, keep="first").run(files_df)
-                    files_df = add_labels(dim, label_to_cond).run(files_df)
+                    subset_df = add_duplicate_check(ColNames.SIZE, dup_size, keep=False).run(subset_df)
+                    subset_df = add_file_hash(ColNames.FILE_PATH, ColNames.FILE_HASH, cond=Condition(dup_size, "eq", True)).run(subset_df)
+                    subset_df = add_duplicate_check(ColNames.FILE_HASH, dup_hash, keep="first", cond=Condition(dup_size, "eq", True)).run(subset_df)
+                    subset_df = add_labels(dim, {"dup": Condition(dup_hash, "eq", True), "unique": Condition(dup_hash, "ne", True)}).run(subset_df)
                 elif dim == ColNames.EARLIEST_YEAR:
-                    date_cols = date_filter.select(files_df.columns)
-                    files_df = add_earliest_year(date_cols, dim, category_cond, DateParser()).run(files_df)
+                    date_cols = date_filter.select(subset_df.columns)
+                    subset_df = add_earliest_year(date_cols, dim, DateParser()).run(subset_df)
                 elif dim == ColNames.IMAGE_COUNTRY:
-                    files_df = add_image_country([ColNames.EXIF_GPS_LATITUDE, ColNames.EXIF_GPS_LONGITUDE], dim, category_cond, RGeocoder(mode=1, verbose=False)).run(files_df)
+                    subset_df = add_image_country([ColNames.EXIF_GPS_LATITUDE, ColNames.EXIF_GPS_LONGITUDE], dim, RGeocoder(mode=1, verbose=False)).run(subset_df)
                 elif dim == ColNames.WORKSHEETS_COUNT:
-                    files_df = add_n_worksheets([ColNames.XML_HEADING_PAIRS], dim, category_cond).run(files_df)
+                    subset_df = add_n_worksheets([ColNames.XML_HEADING_PAIRS], dim).run(subset_df)
                 else:
                     raise ValueError(f"Calculation logic is absent for {dim}")
-            else:
-                if dim not in files_df.columns:
-                    # print(f"Dimension {dim} not available")
-                    continue
-        requested_dims = DEFAULT_DIMENSIONS + enabled_dims
-        files_df = assemble_dest_dir(requested_dims, category_cond).run(files_df)
+        subset_df = assemble_dest_dir(dest(ColNames.ROOT), required_dims).run(subset_df)
+        subsets.append(subset_df)
+    files_df = pd.concat(subsets)
 
     # Assemble dest file path
     files_df = add_unique_filename(ColNames.FILE_NAME, dest(ColNames.FILE_NAME)).run(files_df)
@@ -491,7 +436,7 @@ def main():
     subparsers = parser.add_subparsers(dest="command", required=True, help="Select mode")
 
     # load ref data
-    ref_data = pd.read_csv(EXTENSION_MAP_PATH, encoding="cp852") # review  encoding issue
+    ref_data = pd.read_csv(EXT_TO_CATEGORY_PATH, encoding="cp852") # review  encoding issue
     file_categories = sorted(ref_data[ColNames.FILE_CATEGORY].unique())
 
     # organise command

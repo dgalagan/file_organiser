@@ -1,6 +1,5 @@
 class ColNames:
     ROOT = "Root"
-    ROOT_PROCESSING_DEPTH = "RootProcessingDepth"
     FILE_NAME = "FileName"
     FILE_EXT = "FileExt"
     FILE_DIR_PATH = "FileDirPath"
@@ -14,13 +13,13 @@ class ColNames:
     FILE_ID = "CacheKey"
     FILE_HASH = "FileHash"
     EXIF_ARGS = "ExifArgs"
-    
     # EXIF COLUMNS
-    FILE_TYPE_EXT = "File:FileTypeExtension"
+    EXIF_FILE_EXT = "File:FileTypeExtension"
     EXIF_GPS_LATITUDE = "EXIF:GPSLatitude"
     EXIF_GPS_LONGITUDE = "EXIF:GPSLongitude"
     EXIF_MODEL = "EXIF:Model"
     XML_HEADING_PAIRS = "XML:HeadingPairs"
+
     ID3_YEAR = "ID3:Year"
     EXE_TIMESTAMP = "EXE:TimeStamp"
     XMP_TIMESTAMP = "XMP:Timestamp"

@@ -47,11 +47,6 @@ def build_file_path(row: pd.Series) -> str:
     filename = row.get(ColNames.FILE_NAME, row.get(dest(ColNames.FILE_NAME)))
     return os.path.join(dir_path, filename)
 
-def resolve_ext(row: pd.Series) -> str:
-    stem, ext = parse_filename(row[ColNames.FILE_NAME])
-    exif_ext = row[ColNames.FILE_TYPE_EXT]
-    return uppercase_text(ext) if pd.isna(exif_ext) else exif_ext
-
 def build_dir_path(row: pd.Series) -> str:
     return os.sep.join([str(value) for value in row.values if pd.notna(value)])
 
@@ -209,23 +204,16 @@ def add_file_id(src_cols: list[str], dest_col: str):
         dest_col=dest_col
     )
 
-def consolidate_file_ext(src_cols: str | list[str], dest_col: str):
-    return Compute(
-        RowProcessor(resolve_ext),
-        NameFilter(src_cols),
-        dest_col=dest_col
-    )
 
-
-def add_duplicate_check(src_col: str, dest_col: str, cond: AllRows | Condition, keep: Literal["first", "last", False]):
+def add_duplicate_check(src_col: str, dest_col: str, keep: Literal["first", "last", False], cond: AllRows | Condition = AllRows()):
     return Compute(
         ColProcessor(duplicated, keep=keep),
         NameFilter(src_col),
         dest_col=dest_col,
-        where=And([cond, Condition(src_col, "notna")])
+        where=cond
     )
 
-def add_file_hash(src_col: str, dest_col: str, cond: AllRows | Condition):
+def add_file_hash(src_col: str, dest_col: str, cond: AllRows | Condition = AllRows()):
     return Compute(
         ElementProcessor(calc_full_hash),
         NameFilter(src_col),
@@ -239,7 +227,7 @@ def add_labels(dest_col: str, label_map: dict[str, Predicate]):
         label_to_cond=label_map
     )
 
-def add_earliest_year(src_cols: list[str], dest_col: str, cond: AllRows | Condition, date_parser: DateParser):
+def add_earliest_year(src_cols: list[str], dest_col: str, date_parser: DateParser, cond: AllRows | Condition = AllRows()):
     return Pipeline(
         [
             Compute(
@@ -256,7 +244,7 @@ def add_earliest_year(src_cols: list[str], dest_col: str, cond: AllRows | Condit
         ]
     )
 
-def add_image_country(src_cols: list[str], dest_col: str, cond: AllRows | Condition, geocoder: RGeocoder):
+def add_image_country(src_cols: list[str], dest_col: str, geocoder: RGeocoder, cond: AllRows | Condition = AllRows()):
     return Compute(
         RowProcessor(get_country, geocoder=geocoder),
         NameFilter(src_cols),
@@ -264,7 +252,7 @@ def add_image_country(src_cols: list[str], dest_col: str, cond: AllRows | Condit
         where=cond
     )
 
-def add_n_worksheets(src_cols: list[str], dest_col: str, cond: AllRows | Condition):
+def add_n_worksheets(src_cols: list[str], dest_col: str, cond: AllRows | Condition = AllRows()):
     return Compute(
         ElementProcessor(get_worksheets_count, target_headings=["Worksheets", "Листы"]),
         NameFilter(src_cols), 
@@ -272,10 +260,10 @@ def add_n_worksheets(src_cols: list[str], dest_col: str, cond: AllRows | Conditi
         where=cond
     )
 
-def assemble_dest_dir(dir_dims: list[str], cond: AllRows | Condition):
+def assemble_dest_dir(root: str, dir_dims: list[str], cond: AllRows | Condition = AllRows()):
     return Compute(
         RowProcessor(build_dir_path),
-        col_filter=NameFilter(dir_dims),
+        col_filter=NameFilter([root, *dir_dims]),
         dest_col=dest(ColNames.FILE_DIR_PATH),
         where=cond
     )

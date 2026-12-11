@@ -24,6 +24,3 @@ class Colored(Content):
 
     def __str__(self) -> str:
         return color(super().__str__(), self.color_code)
-
-    # def __len__(self) -> int:
-    #     return len(super().__str__())
