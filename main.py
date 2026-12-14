@@ -9,13 +9,14 @@ from core.parser import DateParser
 from core.exif import Exif
 from core.pipelines import add_unique_filename, add_file_path, add_os_stat, add_file_id, assemble_dest_dir, add_image_country, add_n_worksheets, add_earliest_year, add_duplicate_check, add_labels, add_file_hash
 from dataclasses import dataclass
-from dataframe.predicate import Condition, And
+from dataframe.predicate import Condition
 from dataframe.write import CSVWriter, JSONWriter
 from dataframe.load import JSONLoader
 import time
 import os
 import pandas as pd
 from reverse_geocoder import RGeocoder
+from tabulate import tabulate
 from tqdm import tqdm
 from utils.checks import ensure_not_empty, ensure_valid, ensure_drive_space
 from utils.prompts import request_move_approval, request_depth
@@ -25,8 +26,6 @@ from utils.json import load_json, save_json
 ###############################
 ############ TO-DO ############
 ###############################
-
-# src_roots=["D:\\HDD Data\\Ciklum", "D:\\OneDrive", "D:\\HDD Data", "D:\\OneDrive\\Desktop\\Books", "D:\\HDD Data\\Ciklum\\Adidas", "D:\\HDD Data\\CurriculumVitae", "D:\\HDD Data\\OTHER", "D:\\HDD Data\\OTHER\\Flashka 2\\ТПК2\\Презентации\\Рассылка на КОК"],
 
 # [info] with shutil.copy2 atime and ctime updated, mtime preserved
 # [info] CacheKey blends inodedev, inode
@@ -92,36 +91,21 @@ def latest_run_id() -> str:
 def collect_parents(paths: list[str]) -> dict[str: list[str]]:
     return {path: [parent for parent in get_parents(path) if parent in paths] for path in paths}
 
-def collect_intermediate_dirs(files_df: pd.DataFrame) -> list[str]:
-    rm_input = zip(files_df[ColNames.ROOT], files_df[ColNames.FILE_PATH])
-    intermediate_dirs = {parent_dir for root_dir, file_path in rm_input for parent_dir in get_parents(file_path, root_dir)}
-    return sorted(intermediate_dirs, key=path_depth, reverse=True)
+def dirs_between(root_file_pairs: list[tuple[str, str]]) -> list[str]:
+    filedirs = set()
+    for root, filepath in root_file_pairs:
+        for filedir in get_parents(filepath, root):
+            if filedir in filedirs:
+                break
+            filedirs.add(filedir)
+    return sorted(filedirs, key=path_depth, reverse=True)
 
-def remove_intermediate_dirs(dir_paths: list[str]) -> pd.Series:
-    rm_results = {dir_path: remove_dir(dir_path) for dir_path in tqdm(dir_paths, desc="Remove dirs", bar_format=tqdm_bar())}
+def remove_dirs_between(root_file_pairs: list[tuple[str, str]]) -> pd.Series:
+    dirpaths = dirs_between(root_file_pairs)
+    rm_results = {dirpath: remove_dir(dirpath) for dirpath in tqdm(dirpaths, desc="Remove dirs", bar_format=tqdm_bar())}
     return pd.Series(rm_results, dtype=bool)
 
-def save_op_report(files_df: pd.DataFrame, timestamp) -> None:
-    files_df = files_df.dropna(axis="columns", how="all")
-    report_path = os.path.join(OUTPUT_DIR_PATH, f"{timestamp}{os.sep}organise.csv") # distinguish between restore and organise
-    CSVWriter(encoding="utf-8-sig").save(files_df, report_path)
-    print(f"Summary saved -> {report_path}")
-
-def execute_op(files_df: pd.DataFrame, op_name: str) -> pd.Series:
-    op_func = OPERATIONS[op_name]
-    op_input = zip(files_df.index, files_df[ColNames.FILE_PATH], files_df[dest(ColNames.FILE_PATH)])
-    op_results = {
-        idx: op_func(src_path, dest_path)
-        for idx, src_path, dest_path in tqdm(
-            op_input,
-            total=len(files_df.index),
-            desc=op_name.capitalize(),
-            bar_format=tqdm_bar()
-        )
-    }
-    return pd.Series(op_results, dtype=bool)
-
-def run_op_pipeline(files_df: pd.DataFrame, register: Cache, metadata: Cache, op_name: str, timestamp) -> None:
+def execute_op(files_df: pd.DataFrame, register: Cache, metadata: Cache, op_name: str, timestamp) -> None:
     # needed columns: 
     # ColNames.ROOT, ColNames.INODE_DEV, dest(ColNames.ROOT), dest(ColNames.INODE_DEV)
     # ColNames.FILE_ID, ColNames.FILE_PATH, dest(ColNames.FILE_PATH), ColNames.SIZE
@@ -141,19 +125,21 @@ def run_op_pipeline(files_df: pd.DataFrame, register: Cache, metadata: Cache, op
         ensure_drive_space(dest_root, required_bytes)
 
     # Execute operation
-    op_results = execute_op(files_df, op_name)
-    print(bool_summary(op_results, label={True: "done", False: "failed"}))
-    files_df = files_df.loc[op_results]
+    src_dest_pairs = files_df[[ColNames.FILE_PATH, dest(ColNames.FILE_PATH)]].to_records().tolist()
+    op_result = {
+        idx: OPERATIONS[op_name](src, dest)
+        for idx, src, dest in tqdm(src_dest_pairs, desc=op_name.capitalize(), bar_format=tqdm_bar())
+    }
+    print(bool_summary(op_result, label={True: "done", False: "failed"}))
+    files_df = files_df.loc[op_result]
     files_df = add_os_stat(src_col=dest(ColNames.FILE_PATH), stat_to_dest_cols={"st_ino": dest(ColNames.INODE)}).run(files_df)
     files_df = add_file_id([dest(ColNames.INODE_DEV), dest(ColNames.INODE)], dest(ColNames.FILE_ID)).run(files_df)
 
     if op_name == "move":
         
-        # Collect dirs
-        dir_paths = collect_intermediate_dirs(files_df)
-        # Remove empty intermediate dirs
-        rm_results = remove_intermediate_dirs(dir_paths)
-        print(bool_summary(rm_results, label={True: "done", False: "failed"}))
+        root_file_pairs = files_df[[ColNames.ROOT, ColNames.FILE_PATH]].to_records(index=False).tolist()
+        rm_result = remove_dirs_between(root_file_pairs)
+        print(bool_summary(rm_result, label={True: "removed", False: "kept"}))
 
         # Log source root and path
         move_history = load_json("cache\\move_history.json")
@@ -163,8 +149,8 @@ def run_op_pipeline(files_df: pd.DataFrame, register: Cache, metadata: Cache, op
         # history.add(files_df[[dest(ColNames.FILE_ID), ColNames.ROOT, ColNames.FILE_PATH]].set_index(dest(ColNames.FILE_ID)))
 
         # Define clone and delete scope
-        clone = cross_drive[op_results]
-        delete = cross_drive[op_results]
+        clone = cross_drive[op_result]
+        delete = cross_drive[op_result]
 
     elif op_name == "copy":
 
@@ -187,8 +173,11 @@ def run_op_pipeline(files_df: pd.DataFrame, register: Cache, metadata: Cache, op
     register.save(dropna=False)
     metadata.save(dropna=True)
 
-    # Save summary
-    save_op_report(files_df, timestamp)
+def save_summary(files_df: pd.DataFrame, timestamp) -> None:
+    files_df = files_df.dropna(axis="columns", how="all")
+    report_path = os.path.join(OUTPUT_DIR_PATH, f"{timestamp}{os.sep}organise.csv") # distinguish between restore and organise
+    CSVWriter(encoding="utf-8-sig").save(files_df, report_path)
+    print(f"Summary saved -> {report_path}")
 
 ###############################
 ####### FUNCTIONALITY #########
@@ -197,14 +186,12 @@ def run_op_pipeline(files_df: pd.DataFrame, register: Cache, metadata: Cache, op
 def reorganise(
         dir_path: str,
         config: Config,
-        clear_cache: bool = False
-     )-> None:
+     ) -> None:
     return organise(
         src_roots=[dir_path],
         dest_root=dir_path,
         op_name="move",
         config=config,
-        clear_cache=clear_cache
     )
 
 def restore(
@@ -238,7 +225,10 @@ def restore(
     files_df = files_df.reset_index(names=[ColNames.FILE_ID])
 
     # Run operation pipeline
-    run_op_pipeline(files_df, register, metadata, op_name, timestamp)
+    execute_op(files_df, register, metadata, op_name, timestamp)
+    
+    # Save summary
+    save_summary(files_df, timestamp)
 
 def organise(
         src_roots: list[str],
@@ -289,7 +279,6 @@ def organise(
         subtree_files_df = pd.DataFrame(subtree_files, columns=[ColNames.FILE_PATH])
         subtree_files_df = subtree_files_df.loc[~subtree_files_df[ColNames.FILE_PATH].isin(files_df.get(ColNames.FILE_PATH, pd.Series()))]
         subtree_files_df[ColNames.ROOT] = root
-        subtree_files_df[ColNames.FILE_DIR_PATH] = subtree_files_df[ColNames.FILE_PATH].apply(os.path.dirname)
         subtree_files_df[ColNames.FILE_DIR_DEPTH] = subtree_files_df[ColNames.FILE_PATH].apply(lambda filepath: depth_from_path(filepath, root))
         subtree_files_df[ColNames.FILE_NAME] = subtree_files_df[ColNames.FILE_PATH].apply(os.path.basename)
         subtree_files_df[ColNames.FILE_EXT] = subtree_files_df[ColNames.FILE_PATH].apply(lambda filepath: parse_filename(os.path.basename(filepath))[1].upper())
@@ -308,7 +297,7 @@ def organise(
 
         # Select depth to process
         try:
-            by_depth = subtree_files_df.groupby([ColNames.ROOT, ColNames.FILE_DIR_DEPTH])[ColNames.FILE_PATH].count()
+            by_depth = subtree_files_df.groupby([ColNames.ROOT, ColNames.FILE_DIR_DEPTH])[[ColNames.FILE_PATH]].count()
             print(by_depth)
             user_depth = request_depth(by_depth.index.get_level_values(ColNames.FILE_DIR_DEPTH))
 
@@ -412,14 +401,11 @@ def organise(
     files_df = add_unique_filename(ColNames.FILE_NAME, dest(ColNames.FILE_NAME)).run(files_df)
     files_df = add_file_path([dest(ColNames.FILE_DIR_PATH), dest(ColNames.FILE_NAME)], dest(ColNames.FILE_PATH)).run(files_df)
 
-    # Remove empty dirs
-    collected_dirs = set()
-    for root, filedirs in files_df.groupby(ColNames.ROOT)[ColNames.FILE_DIR_PATH].apply(set).items():
-        collected_dirs.update(filedirs)
-        collected_dirs.update(parent for filedir in filedirs for parent in get_parents(filedir, root))
-
     # Run operation pipeline
-    run_op_pipeline(files_df, register, metadata, op_name, timestamp)
+    execute_op(files_df, register, metadata, op_name, timestamp)
+
+    # Save summary
+    save_summary(files_df, timestamp)
 
 ###############################
 ############# MAIN ############
