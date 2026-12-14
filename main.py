@@ -280,20 +280,17 @@ def organise(
     # needs no disk access, while finding children would require walking the disk.
     # Each source dir maps to its ancestors among the source dirs, nearest first.
     parents_lookup: dict[str, list[str]] = collect_parents(src_roots)
-    root_trees: dict[str, DirTree] = {src_root: DirTree(src_root) for src_root, parents in parents_lookup.items() if not parents}
+    tree = DirTree([src_root for src_root, parents in parents_lookup.items() if not parents])
     ordered = {path: parents for path, parents in sorted(parents_lookup.items(), key=lambda parents: parents[0])}
 
     files_df = pd.DataFrame()
-    for path, parents in ordered.items():
-        root = parents[-1] if parents else path
-        tree = root_trees[root]
-
-        subtree_files = tree.subtree_files(path)
+    for root in ordered:
+        subtree_files = tree.subtree_files(root)
         subtree_files_df = pd.DataFrame(subtree_files, columns=[ColNames.FILE_PATH])
         subtree_files_df = subtree_files_df.loc[~subtree_files_df[ColNames.FILE_PATH].isin(files_df.get(ColNames.FILE_PATH, pd.Series()))]
-        subtree_files_df[ColNames.ROOT] = path
+        subtree_files_df[ColNames.ROOT] = root
         subtree_files_df[ColNames.FILE_DIR_PATH] = subtree_files_df[ColNames.FILE_PATH].apply(os.path.dirname)
-        subtree_files_df[ColNames.FILE_DIR_DEPTH] = subtree_files_df[ColNames.FILE_PATH].apply(lambda filepath: depth_from_path(filepath, path))
+        subtree_files_df[ColNames.FILE_DIR_DEPTH] = subtree_files_df[ColNames.FILE_PATH].apply(lambda filepath: depth_from_path(filepath, root))
         subtree_files_df[ColNames.FILE_NAME] = subtree_files_df[ColNames.FILE_PATH].apply(os.path.basename)
         subtree_files_df[ColNames.FILE_EXT] = subtree_files_df[ColNames.FILE_PATH].apply(lambda filepath: parse_filename(os.path.basename(filepath))[1].upper())
         subtree_files_df = subtree_files_df.merge(ref_df[ColNames.FILE_CATEGORY], how="left", left_on=ColNames.FILE_EXT, right_index=True)

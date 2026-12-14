@@ -3,14 +3,13 @@ import os
 
 @dataclass
 class DirTree:
-    root: str
+    roots: list[str] = field(default_factory=list)
     filenames_lookup: dict[str, list[str]] = field(default_factory=dict, repr=False)
-    children_lookup: dict[str, list[str]] = field(default_factory=dict, repr=False)
-    
-    def __post_init__(self) -> None:
-        for dirpath, dirnames, filenames in os.walk(self.root):
-            self.filenames_lookup[dirpath] = filenames
-            self.children_lookup[dirpath] = dirnames
+
+    def __post_init__(self):
+        for root in self.roots:
+            for dirpath, _, filenames in os.walk(root):
+                self.filenames_lookup[dirpath] = filenames
 
     @property
     def all_dirs(self) -> list[str]:
@@ -22,7 +21,7 @@ class DirTree:
 
     @property
     def dirs_count(self) -> int:
-        return len(self.children_lookup.values())
+        return len(self.filenames_lookup.keys())
     
     @property
     def files_count(self) -> int:
@@ -32,13 +31,7 @@ class DirTree:
         return self.filenames_lookup.get(path, [])
 
     def subtree_dirs(self, path: str) -> list[str]:
-        pending = [path]
-        dirpaths = []
-        while pending:
-            dirpath = pending.pop(0)
-            dirpaths.append(dirpath)
-            pending.extend(os.path.join(dirpath, dirname) for dirname in self.children_lookup.get(dirpath, []) if dirname)
-        return dirpaths
+        return [dirpath for dirpath in self.filenames_lookup.keys() if path in dirpath] 
 
     def subtree_files(self, path: str) -> list[str]:
         return [os.path.join(dirpath, filename) for dirpath in self.subtree_dirs(path) for filename in self.files_in_dir(dirpath)]
