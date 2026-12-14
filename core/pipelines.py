@@ -3,7 +3,7 @@ from core.parser import DateParser
 from dataframe.pipeline import Pipeline, Compute, Label, ExpandDict, CumCount
 from dataframe.col_filter import NameFilter
 from dataframe.processor import ElementProcessor, RowProcessor, ColProcessor
-from dataframe.predicate import Predicate, Condition, AllRows, And
+from dataframe.predicate import Predicate, Condition, AllRows
 import datetime as dt
 import pandas as pd
 from utils.path import parse_filename
@@ -260,10 +260,10 @@ def add_n_worksheets(src_cols: list[str], dest_col: str, cond: AllRows | Conditi
         where=cond
     )
 
-def assemble_dest_dir(root: str, dir_dims: list[str], cond: AllRows | Condition = AllRows()):
+def assemble_dest_dir(src_cols: list[str], dest_col: str, cond: AllRows | Condition = AllRows()):
     return Compute(
         RowProcessor(build_dir_path),
-        col_filter=NameFilter([root, *dir_dims]),
-        dest_col=dest(ColNames.FILE_DIR_PATH),
+        col_filter=NameFilter(src_cols),
+        dest_col=dest_col,
         where=cond
     )

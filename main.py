@@ -1,6 +1,6 @@
 import argparse
 from cli.components import bool_summary, tqdm_bar
-from settings.constants import OUTPUT_DIR_PATH, REGISTER_PATH, METADATA_PATH, EXT_TO_CATEGORY_PATH, DIR_SCHEMA_PATH
+from settings.constants import OUTPUT_DIR_PATH, REGISTER_PATH, METADATA_PATH, EXT_TO_CATEGORY_PATH, DIR_STRUCTURE_PATH
 from core.cache import Cache
 from core.col_names import ColNames, dest, label, dup
 from core.col_filter_presets import  metadata_filter, date_filter
@@ -59,8 +59,6 @@ EXIFTOOL_BATCH_SIZE = 50
 
 FALLBACK_CATEGORY = "Other"
 
-DEFAULT_DIMENSIONS = [ColNames.FILE_CATEGORY]
-CALCULATED_DIMENSIONS = [label(dup(ColNames.FILE_HASH)), ColNames.EARLIEST_YEAR, ColNames.IMAGE_COUNTRY, ColNames.WORKSHEETS_COUNT]
 OPERATIONS = {"copy": copy, "move": move}
 REGISTRY_SCHEMA = {
     ColNames.INODE_DEV: "int64",
@@ -75,10 +73,10 @@ REGISTRY_SCHEMA = {
 class Config:
     register: Cache
     metadata: Cache
-    ref: pd.DataFrame
     exif: Exif
+    ref: pd.DataFrame
     csv_writer: CSVWriter
-    dir_schema: dict[str, list[tuple[str, bool]]]
+    dir_structure: dict[str, list[tuple[str, bool]]]
 
 ###############################
 ########### HELPERS ###########
@@ -93,7 +91,6 @@ def latest_run_id() -> str:
 
 def collect_parents(paths: list[str]) -> dict[str: list[str]]:
     return {path: [parent for parent in get_parents(path) if parent in paths] for path in paths}
-
 
 def collect_intermediate_dirs(files_df: pd.DataFrame) -> list[str]:
     rm_input = zip(files_df[ColNames.ROOT], files_df[ColNames.FILE_PATH])
@@ -128,7 +125,7 @@ def run_op_pipeline(files_df: pd.DataFrame, register: Cache, metadata: Cache, op
     # needed columns: 
     # ColNames.ROOT, ColNames.INODE_DEV, dest(ColNames.ROOT), dest(ColNames.INODE_DEV)
     # ColNames.FILE_ID, ColNames.FILE_PATH, dest(ColNames.FILE_PATH), ColNames.SIZE
-    
+
     dest_root = files_df[dest(ColNames.ROOT)].iloc[0]
 
     if op_name == "move":
@@ -136,34 +133,29 @@ def run_op_pipeline(files_df: pd.DataFrame, register: Cache, metadata: Cache, op
         request_move_approval()
         # Check available space on the destination drive
         cross_drive = files_df[ColNames.INODE_DEV] != files_df[dest(ColNames.INODE_DEV)]
-        required_b = files_df.loc[cross_drive, ColNames.SIZE].sum()
-        ensure_drive_space(dest_root, required_b)
-        # Collect dirs
-        dir_paths = collect_intermediate_dirs(files_df) 
+        required_bytes = files_df.loc[cross_drive, ColNames.SIZE].sum()
+        ensure_drive_space(dest_root, required_bytes)
     elif op_name == "copy":
         # Check available space on the destination drive
-        required_b = files_df[ColNames.SIZE].sum()
-        ensure_drive_space(dest_root, required_b)
+        required_bytes = files_df[ColNames.SIZE].sum()
+        ensure_drive_space(dest_root, required_bytes)
 
     # Execute operation
     op_results = execute_op(files_df, op_name)
     print(bool_summary(op_results, label={True: "done", False: "failed"}))
     files_df = files_df.loc[op_results]
-    files_df = add_os_stat(
-        src_col=dest(ColNames.FILE_PATH),
-        stat_to_dest_cols={
-            "st_ino": dest(ColNames.INODE)
-        }
-    ).run(files_df)
+    files_df = add_os_stat(src_col=dest(ColNames.FILE_PATH), stat_to_dest_cols={"st_ino": dest(ColNames.INODE)}).run(files_df)
     files_df = add_file_id([dest(ColNames.INODE_DEV), dest(ColNames.INODE)], dest(ColNames.FILE_ID)).run(files_df)
 
     if op_name == "move":
-
+        
+        # Collect dirs
+        dir_paths = collect_intermediate_dirs(files_df)
         # Remove empty intermediate dirs
         rm_results = remove_intermediate_dirs(dir_paths)
         print(bool_summary(rm_results, label={True: "done", False: "failed"}))
 
-        # Log source root and path 
+        # Log source root and path
         move_history = load_json("cache\\move_history.json")
         log_data = files_df[[dest(ColNames.FILE_ID), ColNames.INODE_DEV, ColNames.ROOT, ColNames.FILE_PATH]].set_index(dest(ColNames.FILE_ID))
         move_history[timestamp] = log_data.to_dict(orient="index")
@@ -184,7 +176,7 @@ def run_op_pipeline(files_df: pd.DataFrame, register: Cache, metadata: Cache, op
     for cache in (register, metadata):
         cache.clone(dict(zip(files_df.loc[clone, ColNames.FILE_ID], files_df.loc[clone, dest(ColNames.FILE_ID)])))
         cache.delete(files_df.loc[delete, ColNames.FILE_ID])
-    
+
     # Update cloned entries
     cache_upd = files_df[[dest(ColNames.INODE_DEV), dest(ColNames.ROOT), dest(ColNames.FILE_ID), dest(ColNames.FILE_PATH)]]
     cache_upd = cache_upd.rename(columns={col: col.removeprefix("Dest") for col in cache_upd.columns}).set_index(ColNames.FILE_ID)
@@ -276,7 +268,7 @@ def organise(
     # Load external service
     exif = config.exif
     # Load dir schema
-    dir_schema = config.dir_schema
+    dir_structure = config.dir_structure
     ref_df = config.ref.set_index(ColNames.FILE_EXT)
 
     # Normalize incoming paths
@@ -394,8 +386,7 @@ def organise(
     # Resolve dest dir schema
     subsets = []
     for cat, subset_df in files_df.groupby(ColNames.FILE_CATEGORY):
-        required_dims = [dim for dim, enabled in dir_schema.get(cat, {}).items() if enabled]
-        required_dims.insert(0, ColNames.FILE_CATEGORY)
+        required_dims = [dim for dim, enabled in dir_structure.get(cat, {}).items() if enabled]
         for dim in required_dims:
             feature = subset_df.get(dim, pd.Series())
             if feature.empty:
@@ -416,13 +407,19 @@ def organise(
                     subset_df = add_n_worksheets([ColNames.XML_HEADING_PAIRS], dim).run(subset_df)
                 else:
                     raise ValueError(f"Calculation logic is absent for {dim}")
-        subset_df = assemble_dest_dir(dest(ColNames.ROOT), required_dims).run(subset_df)
+        subset_df = assemble_dest_dir([dest(ColNames.ROOT), ColNames.FILE_CATEGORY, *required_dims], dest(ColNames.FILE_DIR_PATH)).run(subset_df)
         subsets.append(subset_df)
     files_df = pd.concat(subsets)
 
     # Assemble dest file path
     files_df = add_unique_filename(ColNames.FILE_NAME, dest(ColNames.FILE_NAME)).run(files_df)
     files_df = add_file_path([dest(ColNames.FILE_DIR_PATH), dest(ColNames.FILE_NAME)], dest(ColNames.FILE_PATH)).run(files_df)
+
+    # Remove empty dirs
+    collected_dirs = set()
+    for root, filedirs in files_df.groupby(ColNames.ROOT)[ColNames.FILE_DIR_PATH].apply(set).items():
+        collected_dirs.update(filedirs)
+        collected_dirs.update(parent for filedir in filedirs for parent in get_parents(filedir, root))
 
     # Run operation pipeline
     run_op_pipeline(files_df, register, metadata, op_name, timestamp)
@@ -436,7 +433,7 @@ def main():
     subparsers = parser.add_subparsers(dest="command", required=True, help="Select mode")
 
     # load ref data
-    ref_data = pd.read_csv(EXT_TO_CATEGORY_PATH, encoding="cp852") # review  encoding issue
+    ref_data = pd.read_csv(EXT_TO_CATEGORY_PATH, encoding="cp852") # review  ecnoding issue
     file_categories = sorted(ref_data[ColNames.FILE_CATEGORY].unique())
 
     # organise command
@@ -470,7 +467,7 @@ def main():
         ref=ref_data,
         exif=Exif(path=EXIFTOOL_PATH, encoding=EXIFTOOL_ENCODING, batch_size=EXIFTOOL_BATCH_SIZE),
         csv_writer=CSVWriter(encoding="utf-8-sig"),
-        dir_schema=load_json(DIR_SCHEMA_PATH),
+        dir_structure=load_json(DIR_STRUCTURE_PATH),
     )
 
     if args.command == "organise":

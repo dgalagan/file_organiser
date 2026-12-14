@@ -13,12 +13,20 @@ class DirTree:
             self.children_lookup[dirpath] = dirnames
 
     @property
+    def all_dirs(self) -> list[str]:
+        return list(self.filenames_lookup.keys())
+
+    @property
+    def all_files(self) -> list[str]:
+        return [os.path.join(dirpath, filename) for dirpath, filenames in self.filenames_lookup.items() for filename in filenames]
+
+    @property
     def dirs_count(self) -> int:
         return len(self.children_lookup.values())
     
     @property
     def files_count(self) -> int:
-        return len([file for filepaths in self.files_lookup.values() for file in filepaths])
+        return len([file for filepaths in self.filenames_lookup.values() for file in filepaths])
 
     def files_in_dir(self, path: str) -> list[str]:
         return self.filenames_lookup.get(path, [])

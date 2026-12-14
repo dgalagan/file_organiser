@@ -58,23 +58,15 @@ def get_parents(path: str, start: str | None = None) -> Iterator[str]:
         
         # head reaches start
         if head == start:
-            yield head
+            # yield head
             break
 
         if is_abs:
-            if not tail: # or head == start
-                # yield start # start listed in parents
+            if not tail:
                 break
-            # elif head == start:
-            #     yield head # start listed in parents
-            #     break
         else:
-            if not head: # or head == start
-                # yield start # start listed in parents
+            if not head:
                 break
-            # elif head == start:
-            #     yield head # start listed in parents
-            #     break
         current = head
         yield head
 
