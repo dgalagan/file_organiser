@@ -1,17 +1,14 @@
-from core.col_names import ColNames, dest, add_suffix
+from core.col_names import ColNames
 from core.parser import DateParser
-from dataframe.pipeline import Pipeline, Compute, Label, ExpandDict, CumCount
+from dataframe.pipeline import Pipeline, Compute, Label, ExpandDict
 from dataframe.col_filter import NameFilter
 from dataframe.processor import ElementProcessor, RowProcessor, ColProcessor
 from dataframe.predicate import Predicate, Condition, AllRows
 import datetime as dt
 import pandas as pd
-from utils.path import parse_filename
-from utils.strings import uppercase_text, lowercase_text
+from utils.path import load_os_stat
 import os
-import hashlib
 from typing import Literal
-from reverse_geocoder import RGeocoder
 
 StatMetrics = Literal["st_size", "st_mtime", "st_dev", "st_ino"]
 
@@ -22,39 +19,8 @@ StatMetrics = Literal["st_size", "st_mtime", "st_dev", "st_ino"]
 def duplicated(df: pd.DataFrame, keep: Literal[False, "first", "last"]) -> pd.DataFrame:
     return df.duplicated(keep=keep)
 
-def load_os_stat(path: str, metrics: list[str]) -> dict | None:
-    try:
-        stat = os.stat(path)
-        return {metric: getattr(stat, metric) for metric in metrics}
-    except (OSError, FileNotFoundError):
-        # implement logging
-        return None
-
-def generate_file_id(row: pd.Series) -> str:
-    dev = row.get(ColNames.INODE_DEV, row.get(dest(ColNames.INODE_DEV)))
-    ino = row.get(ColNames.INODE, row.get(dest(ColNames.INODE)))
-    return hashlib.md5(f"{dev}|{ino}".encode()).hexdigest()
-
-def adjust_filename(row: pd.Series) -> str:
-    filename, idx = row[ColNames.FILE_NAME], row[add_suffix(ColNames.FILE_NAME, "Index")]
-    if not idx:
-        return filename
-    stem, ext = parse_filename(filename)
-    return f"{stem}_{idx}.{ext}"
-
-def build_file_path(row: pd.Series) -> str:
-    dir_path = row.get(ColNames.FILE_DIR_PATH, row.get(dest(ColNames.FILE_DIR_PATH)))
-    filename = row.get(ColNames.FILE_NAME, row.get(dest(ColNames.FILE_NAME)))
-    return os.path.join(dir_path, filename)
-
-def build_dir_path(row: pd.Series) -> str:
+def join_path_parts(row: pd.Series) -> str:
     return os.sep.join([str(value) for value in row.values if pd.notna(value)])
-
-def get_country(row: pd.Series, geocoder: RGeocoder) -> str | None:
-    lat, lon = row[ColNames.EXIF_GPS_LATITUDE], row[ColNames.EXIF_GPS_LONGITUDE]
-    if pd.isna(lat) or pd.isna(lon):
-        return None
-    return geocoder.query([(lat, lon)])[0]["cc"]
 
 def get_earliest_year(row: pd.Series) -> int:
     timestamp = row.min()
@@ -87,87 +53,9 @@ def get_worksheets_count(heading_pairs: list, target_headings: list[str] = []) -
 #     except PermissionError:
 #         return {"hash": ""}
 
-def calc_full_hash(path: str, hash_algo: str = "md5", buf_size: int = 65536) -> str:
-    try:
-        # hashlib.algorithms_available
-        hash_func = hashlib.new(hash_algo)
-        with open(path, "rb") as f:
-            while True:
-                data = f.read(buf_size)
-                if not data:
-                    break
-                hash_func.update(data)
-        return hash_func.hexdigest()
-    except PermissionError:
-        return ""
-
 ###############################
 #### DF PIPELINE FUNCTIONS ####
 ###############################
-
-def add_unique_filename(src_col: str, dest_col: str):
-    '''
-    Make file names unique across all rows, ignoring case.
-
-    Steps:
-        1. Lowercase the names, so "Word.csv" and "word.csv" compare equal.
-        2. Number each row among rows with the same lowercased name, in row order. The first gets 0.
-        3. Insert the number before the extension when it is not 0: "word.csv" -> "word_1.csv".
-        4. (not implemented) Add a timestamp to avoid name clashes.
-    '''
-
-    # Type check
-    if not isinstance(src_col, str):
-        raise TypeError(f"Source column must be str, got {type(src_col)}")
-    if not isinstance(dest_col, str):
-        raise TypeError(f"Destination column must be str,  got {type(dest_col)}")
-
-    _lowercase = add_suffix(src_col, "Lowercase")
-    _index = add_suffix(src_col, "Index")
-
-    # Semantic check
-    if src_col != ColNames.FILE_NAME:
-        raise ValueError(f"Got invalid column {src_col}")
-
-    return Pipeline(
-        [
-            Compute(
-                ElementProcessor(lowercase_text),
-                NameFilter(src_col),
-                dest_col=_lowercase
-            ),
-            CumCount(
-                col=_lowercase,
-                dest_col=_index
-            ),
-            Compute(
-                RowProcessor(adjust_filename),
-                NameFilter([src_col, _index]),
-                dest_col=dest_col,
-            )
-        ]
-    )
-
-def add_file_path(src_cols: list[str], dest_col: str):
-    '''
-    Build a file path from a directory and file name col. 
-    '''
-    # Type check
-    if not isinstance(src_cols, list):
-        raise TypeError(f"Source columns must be list, got {type(src_cols)}")
-    if not isinstance(dest_col, str):
-        raise TypeError(f"Destination column must be str, got {type(dest_col)}")
-
-    # Semantic check
-    valid_pairs = ([ColNames.FILE_DIR_PATH, ColNames.FILE_NAME], [dest(ColNames.FILE_DIR_PATH), dest(ColNames.FILE_NAME)])
-    if src_cols not in valid_pairs:
-        raise ValueError(f"Got invalid columns to build file path {src_cols}")
-    
-    return Compute(
-        RowProcessor(build_file_path),
-        NameFilter(src_cols),
-        dest_col=dest_col
-    )
 
 def add_os_stat(src_col: str, stat_to_dest_cols: dict[StatMetrics, str]):
     '''
@@ -180,45 +68,18 @@ def add_os_stat(src_col: str, stat_to_dest_cols: dict[StatMetrics, str]):
     if not isinstance(stat_to_dest_cols, dict):
         raise TypeError(f"Metric to destination column must be dict, got {type(stat_to_dest_cols)}")
     
-    os_stat_col = ColNames.OS_STAT
-    
     return Pipeline(
         [
             Compute(
                 ElementProcessor(load_os_stat, metrics=stat_to_dest_cols.keys()),
                 NameFilter(src_col),
-                dest_col=os_stat_col
+                dest_col=ColNames.OS_STAT
             ),
             ExpandDict(
-                col=os_stat_col,
+                col=ColNames.OS_STAT,
                 key_to_col=stat_to_dest_cols,
-                where=Condition(src_col, "notna")
             )
         ]
-    )
-
-def add_file_id(src_cols: list[str], dest_col: str):
-    return Compute(
-        RowProcessor(generate_file_id),
-        NameFilter(src_cols),
-        dest_col=dest_col
-    )
-
-
-def add_duplicate_check(src_col: str, dest_col: str, keep: Literal["first", "last", False], cond: AllRows | Condition = AllRows()):
-    return Compute(
-        ColProcessor(duplicated, keep=keep),
-        NameFilter(src_col),
-        dest_col=dest_col,
-        where=cond
-    )
-
-def add_file_hash(src_col: str, dest_col: str, cond: AllRows | Condition = AllRows()):
-    return Compute(
-        ElementProcessor(calc_full_hash),
-        NameFilter(src_col),
-        dest_col=dest_col,
-        where=cond
     )
 
 def add_labels(dest_col: str, label_map: dict[str, Predicate]):
@@ -244,13 +105,21 @@ def add_earliest_year(src_cols: list[str], dest_col: str, date_parser: DateParse
         ]
     )
 
-def add_image_country(src_cols: list[str], dest_col: str, geocoder: RGeocoder, cond: AllRows | Condition = AllRows()):
-    return Compute(
-        RowProcessor(get_country, geocoder=geocoder),
-        NameFilter(src_cols),
-        dest_col=dest_col,
-        where=cond
-    )
+
+# def get_country(row: pd.Series, geocoder: RGeocoder) -> str | None:
+#     lat, lon = row[ColNames.EXIF_GPS_LATITUDE], row[ColNames.EXIF_GPS_LONGITUDE]
+#     if pd.isna(lat) or pd.isna(lon):
+#         return None
+#     return geocoder.query([(lat, lon)])[0]["cc"]
+
+
+# def add_image_country(src_cols: list[str], dest_col: str, geocoder: RGeocoder, cond: AllRows | Condition = AllRows()):
+#     return Compute(
+#         RowProcessor(get_country, geocoder=geocoder),
+#         NameFilter(src_cols),
+#         dest_col=dest_col,
+#         where=cond
+#     )
 
 def add_n_worksheets(src_cols: list[str], dest_col: str, cond: AllRows | Condition = AllRows()):
     return Compute(
@@ -260,9 +129,9 @@ def add_n_worksheets(src_cols: list[str], dest_col: str, cond: AllRows | Conditi
         where=cond
     )
 
-def assemble_dest_dir(src_cols: list[str], dest_col: str, cond: AllRows | Condition = AllRows()):
+def build_path(src_cols: list[str], dest_col: str, cond: AllRows | Condition = AllRows()):
     return Compute(
-        RowProcessor(build_dir_path),
+        RowProcessor(join_path_parts),
         col_filter=NameFilter(src_cols),
         dest_col=dest_col,
         where=cond

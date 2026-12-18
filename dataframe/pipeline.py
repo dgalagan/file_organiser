@@ -95,14 +95,25 @@ class Compute(Step):
         result = self.processor.process(df.loc[mask, cols])
         # assign results
         if self.dest_col:
-            if self.dest_col not in df.columns:
-                df[self.dest_col] = None
-            df.loc[mask, self.dest_col] = result.squeeze() # dtype misalignment issue
-            # df[self.dest_col] = result.reindex(df.index, fill_value=None)
+            if isinstance(result, pd.DataFrame):
+                result.columns = [self.dest_col]
+            elif isinstance(result, pd.Series):
+                result = result.rename(self.dest_col)
+            df = pd.concat([df, result], axis=1)
         else:
             df[cols] = None
             df.loc[mask, cols] = result
-            # df[cols] = result.reindex(df.index, fill_value=None)
+        # # assign results
+        # if self.dest_col:
+        #     # if self.dest_col not in df.columns:
+        #     #     df[self.dest_col] = None
+        #     # df.loc[mask, self.dest_col] = result.squeeze() # dtype misalignment issue
+        #     df = pd.concat([df, result], axis=1)
+        #     # df[self.dest_col] = result.reindex(df.index, fill_value=None)
+        # else:
+        #     df[cols] = None
+        #     df.loc[mask, cols] = result
+        #     # df[cols] = result.reindex(df.index, fill_value=None)
         return df
 
 @dataclass

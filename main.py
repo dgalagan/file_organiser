@@ -2,36 +2,36 @@ import argparse
 from cli.components import bool_summary, tqdm_bar
 from settings.constants import OUTPUT_DIR_PATH, REGISTER_PATH, METADATA_PATH, EXT_TO_CATEGORY_PATH, DIR_STRUCTURE_PATH
 from core.cache import Cache
-from core.col_names import ColNames, dest, label, dup
+from core.col_names import ColNames as c, add_prefix
 from core.col_filter_presets import  metadata_filter, date_filter
 from core.dir_tree import DirTree
 from core.parser import DateParser
 from core.exif import Exif
-from core.pipelines import add_unique_filename, add_file_path, add_os_stat, add_file_id, assemble_dest_dir, add_image_country, add_n_worksheets, add_earliest_year, add_duplicate_check, add_labels, add_file_hash
+from core.pipelines import add_os_stat, build_path, add_n_worksheets, add_earliest_year
 from dataclasses import dataclass
-from dataframe.predicate import Condition
 from dataframe.write import CSVWriter, JSONWriter
 from dataframe.load import JSONLoader
 import time
 import os
 import pandas as pd
 from reverse_geocoder import RGeocoder
-from tabulate import tabulate
+from typing import Callable
 from tqdm import tqdm
-from utils.checks import ensure_not_empty, ensure_valid, ensure_drive_space
+from utils.checks import ensure_not_empty, ensure_drive_space
 from utils.prompts import request_move_approval, request_depth
-from utils.path import  path_depth, depth_from_path, move, copy, remove_dir, get_parents, parse_filename
+from utils.path import  get_stem, get_ext, path_depth, depth_from_path, move, copy, remove_dir, get_parents, calc_file_hash
 from utils.json import load_json, save_json
 
 ###############################
 ############ TO-DO ############
 ###############################
 
+# [info] move between drive updates file id
 # [info] with shutil.copy2 atime and ctime updated, mtime preserved
 # [info] CacheKey blends inodedev, inode
 # [info] File Category becomes primary key and will be used as base dir hierarchy dimension under which all other dimensions will be stored
 # [info] level-position on the global ruler (levels from drive)
-# [info] depth- subtree depth below dir (dir itself = 0)
+# [info] depth-subtree depth below dir (dir itself = 0)
 
 # [scan_directories] instead of os.walk(), create recursion based on os.scandir()
 # [scan_directories] try while loop / stack approach
@@ -60,12 +60,11 @@ FALLBACK_CATEGORY = "Other"
 
 OPERATIONS = {"copy": copy, "move": move}
 REGISTRY_SCHEMA = {
-    ColNames.INODE_DEV: "int64",
-    ColNames.ROOT: "str",
-    ColNames.FILE_PATH: "str",
-    ColNames.MODIFIED_AT: "float64",
-    ColNames.SIZE: "int64",
-    ColNames.EXIF_ARGS: "str"
+    c.ROOT: "str",
+    c.FILE_PATH: "str",
+    c.MODIFIED_AT: "float64",
+    c.SIZE: "int64",
+    c.EXIF_ARGS: "str"
 }
 
 @dataclass
@@ -81,6 +80,12 @@ class Config:
 ########### HELPERS ###########
 ###############################
 
+def get_country(lat: float, lon: float, geocoder: RGeocoder) -> str | None:
+    if pd.isna(lat) or pd.isna(lon):
+        return None
+    return geocoder.query([(lat, lon)])[0]["cc"]
+
+
 def latest_run_id() -> str:
     move_history = load_json("cache\\move_history.json")
     run_id = max(move_history.keys())
@@ -90,6 +95,19 @@ def latest_run_id() -> str:
 
 def collect_parents(paths: list[str]) -> dict[str: list[str]]:
     return {path: [parent for parent in get_parents(path) if parent in paths] for path in paths}
+
+def needs_disk_space(src_dev_id: pd.Series, dest_dev_id: pd.Series, op_name: str) -> pd.Series:
+    if op_name == "move":
+        return src_dev_id != dest_dev_id
+    return pd.Series(True, index=src_dev_id.index)
+
+def check_drive_space(files_df: pd.DataFrame) -> None:
+    by_dev_id = files_df.groupby(c.DEST_INODE_DEV).agg(dest_root=(c.DEST_ROOT, "first"), required_space=(c.SIZE, "sum"))
+    by_dev_id.apply(lambda row: ensure_drive_space(row["dest_root"], row["required_space"]), axis=1)
+
+def column_map(key: pd.Series, value: pd.Series) -> dict[str, str]:
+    return dict(zip(key, value))
+
 
 def dirs_between(root_file_pairs: list[tuple[str, str]]) -> list[str]:
     filedirs = set()
@@ -105,73 +123,50 @@ def remove_dirs_between(root_file_pairs: list[tuple[str, str]]) -> pd.Series:
     rm_results = {dirpath: remove_dir(dirpath) for dirpath in tqdm(dirpaths, desc="Remove dirs", bar_format=tqdm_bar())}
     return pd.Series(rm_results, dtype=bool)
 
-def execute_op(files_df: pd.DataFrame, register: Cache, metadata: Cache, op_name: str, timestamp) -> None:
+
+def execute_op(files_df: pd.DataFrame, register: Cache, metadata: Cache, op_func: Callable, timestamp) -> None:
     # needed columns: 
-    # ColNames.ROOT, ColNames.INODE_DEV, dest(ColNames.ROOT), dest(ColNames.INODE_DEV)
+    # ColNames.ROOT, dest(ColNames.ROOT), dest(ColNames.INODE_DEV)
     # ColNames.FILE_ID, ColNames.FILE_PATH, dest(ColNames.FILE_PATH), ColNames.SIZE
+    # file id changes on copy, or on move between drives
 
-    dest_root = files_df[dest(ColNames.ROOT)].iloc[0]
-
+    op_name = op_func.__name__
+    
     if op_name == "move":
-        # Propmt user approval
-        request_move_approval()
-        # Check available space on the destination drive
-        cross_drive = files_df[ColNames.INODE_DEV] != files_df[dest(ColNames.INODE_DEV)]
-        required_bytes = files_df.loc[cross_drive, ColNames.SIZE].sum()
-        ensure_drive_space(dest_root, required_bytes)
-    elif op_name == "copy":
-        # Check available space on the destination drive
-        required_bytes = files_df[ColNames.SIZE].sum()
-        ensure_drive_space(dest_root, required_bytes)
+        files_df["requires_space"] = files_df[c.INODE_DEV] != files_df[c.DEST_INODE_DEV]
+    else:
+        files_df["requires_space"] = True
+
+    check_drive_space(files_df.loc[files_df["requires_space"]])
 
     # Execute operation
-    src_dest_pairs = files_df[[ColNames.FILE_PATH, dest(ColNames.FILE_PATH)]].to_records().tolist()
-    op_result = {
-        idx: OPERATIONS[op_name](src, dest)
-        for idx, src, dest in tqdm(src_dest_pairs, desc=op_name.capitalize(), bar_format=tqdm_bar())
-    }
-    print(bool_summary(op_result, label={True: "done", False: "failed"}))
-    files_df = files_df.loc[op_result]
-    files_df = add_os_stat(src_col=dest(ColNames.FILE_PATH), stat_to_dest_cols={"st_ino": dest(ColNames.INODE)}).run(files_df)
-    files_df = add_file_id([dest(ColNames.INODE_DEV), dest(ColNames.INODE)], dest(ColNames.FILE_ID)).run(files_df)
+    src_dest_pairs = files_df[[c.FILE_PATH, c.DEST_FILE_PATH]].to_records(index=False).tolist()
+    files_df["op_result"] = [op_func(src, dest) for src, dest in tqdm(src_dest_pairs, desc=op_name.capitalize(), bar_format=tqdm_bar())]
+    print(bool_summary(files_df["op_result"], label={True: "done", False: "failed"}))
+    files_df = files_df.loc[files_df["op_result"]]
+    files_df = add_os_stat(src_col=c.DEST_FILE_PATH, stat_to_dest_cols={"st_ino": c.DEST_INODE}).run(files_df)
+    files_df[c.DEST_FILE_ID] = (files_df[c.DEST_INODE_DEV].astype(str) + files_df[c.DEST_INODE].astype(str))
+    files_df = files_df.set_index(c.DEST_FILE_ID, drop=False)
+
+    # Update cache
+    upd_subset = files_df[[c.DEST_ROOT, c.DEST_FILE_PATH]].rename(columns=lambda col: col.removeprefix("Dest"))
+    clone_ids_map = dict(zip(files_df.loc[files_df["requires_space"], c.FILE_ID], files_df.loc[files_df["requires_space"], c.DEST_FILE_ID]))
+    delete_ids = list(clone_ids_map) if op_name =="move" else []
+    for cache, dropna in [(register, False), (metadata, True)]:
+        cache.clone(clone_ids_map).delete(delete_ids).update(upd_subset).save(dropna=dropna)
 
     if op_name == "move":
         
-        root_file_pairs = files_df[[ColNames.ROOT, ColNames.FILE_PATH]].to_records(index=False).tolist()
+        # Remove emptied directories
+        root_file_pairs = files_df[[c.ROOT, c.FILE_PATH]].to_records(index=False).tolist()
         rm_result = remove_dirs_between(root_file_pairs)
         print(bool_summary(rm_result, label={True: "removed", False: "kept"}))
 
         # Log source root and path
         move_history = load_json("cache\\move_history.json")
-        log_data = files_df[[dest(ColNames.FILE_ID), ColNames.INODE_DEV, ColNames.ROOT, ColNames.FILE_PATH]].set_index(dest(ColNames.FILE_ID))
-        move_history[timestamp] = log_data.to_dict(orient="index")
+        move_history[timestamp] = files_df[[c.ROOT, c.FILE_PATH]].to_dict(orient="index")
         save_json(move_history, "cache\\move_history.json")
-        # history.add(files_df[[dest(ColNames.FILE_ID), ColNames.ROOT, ColNames.FILE_PATH]].set_index(dest(ColNames.FILE_ID)))
 
-        # Define clone and delete scope
-        clone = cross_drive[op_result]
-        delete = cross_drive[op_result]
-
-    elif op_name == "copy":
-
-        # Define clone and delete scope
-        clone = pd.Series(True, index=files_df.index)
-        delete = pd.Series(False, index=files_df.index)
-
-    # Update cache
-    for cache in (register, metadata):
-        cache.clone(dict(zip(files_df.loc[clone, ColNames.FILE_ID], files_df.loc[clone, dest(ColNames.FILE_ID)])))
-        cache.delete(files_df.loc[delete, ColNames.FILE_ID])
-
-    # Update cloned entries
-    cache_upd = files_df[[dest(ColNames.INODE_DEV), dest(ColNames.ROOT), dest(ColNames.FILE_ID), dest(ColNames.FILE_PATH)]]
-    cache_upd = cache_upd.rename(columns={col: col.removeprefix("Dest") for col in cache_upd.columns}).set_index(ColNames.FILE_ID)
-    register.update(cache_upd)
-    metadata.update(cache_upd[[ColNames.FILE_PATH]])
-
-    # Save cache
-    register.save(dropna=False)
-    metadata.save(dropna=True)
 
 def save_summary(files_df: pd.DataFrame, timestamp) -> None:
     files_df = files_df.dropna(axis="columns", how="all")
@@ -196,8 +191,8 @@ def reorganise(
 
 def restore(
         run_id: str,
-        op_name: str,
         config: Config,
+        op_name: str = "move"
     ) -> None:
 
     print(f"{op_name.upper()} FILES")
@@ -205,61 +200,73 @@ def restore(
     # Record start timestamp in nanoseconds
     timestamp = time.time_ns()
     
-    # Validate that the requested operation is supported
-    ensure_valid(op_name, OPERATIONS)
+    # Load operation
+    op_func = OPERATIONS[op_name]
 
+    if op_name == "move":
+        request_move_approval()
+    
     # Load cache
     register, metadata = config.register, config.metadata
-
+    
     # if not os.path.exists(data_path):
     #     raise FileNotFoundError(f"Report not found: {data_path}")
 
     move_history = load_json("cache\\move_history.json")
     loaded_history = move_history.get(run_id, {})
+    ensure_not_empty(loaded_history, name="files")
 
-    ensure_not_empty(loaded_history, name="files")    
-
-    files_df = pd.DataFrame().from_dict(loaded_history, orient="index")
-    files_df = files_df.rename(columns={col:dest(col) for col in files_df.columns})
+    files_df = pd.DataFrame.from_dict(loaded_history, orient="index")
+    files_df = files_df.rename(columns={col: add_prefix(col, "Dest") for col in files_df.columns})
     files_df = files_df.join(register.data, how="left")
-    files_df = files_df.reset_index(names=[ColNames.FILE_ID])
-
-    # Run operation pipeline
-    execute_op(files_df, register, metadata, op_name, timestamp)
+    src_dev_id = {src_root: os.stat(src_root).st_dev for src_root in files_df[c.ROOT].unique()}
+    dest_dev_id = {dest_root: os.stat(dest_root).st_dev for dest_root in files_df[c.DEST_ROOT].unique()}
+    files_df[c.INODE_DEV] = files_df[c.ROOT].map(src_dev_id)
+    files_df[c.DEST_INODE_DEV] = files_df[c.DEST_ROOT].map(dest_dev_id)
+    files_df[c.FILE_ID] = files_df.index
     
+    # Run operation pipeline
+    execute_op(files_df, register, metadata, op_func, timestamp)
     # Save summary
     save_summary(files_df, timestamp)
 
 def organise(
         src_roots: list[str],
         dest_root: str,
-        op_name: str,
         config: Config,
+        op_name: str = "copy",
         file_categories: None | list[str] = None,
         clear_cache: bool = False,
     ) -> None:
     
     # implement category consistency check
+    # save extensions under Other category
     
     print(f"{op_name.upper()} FILES")
 
     # Record start timestamp in nanoseconds
     timestamp = time.time_ns()
     
-    # Validate that the requested operation is supported
-    ensure_valid(op_name, OPERATIONS)
+    # Load operation
+    op_func = OPERATIONS[op_name]
+
+    if op_name == "move":
+        request_move_approval()
 
     # Load cache
     register, metadata = config.register, config.metadata
+    
     # Clear cache tables if requested
     if clear_cache:
         metadata.clear()
         register.clear()
+    
     # Load external service
     exif = config.exif
-    # Load dir schema
+    
+    # Load dir structure
     dir_structure = config.dir_structure
-    ref_df = config.ref.set_index(ColNames.FILE_EXT)
+    ref_df = config.ref.set_index(c.FILE_EXT)
 
     # Normalize incoming paths
     src_roots = list(set(os.path.normpath(src_root) for src_root in src_roots))
@@ -276,17 +283,19 @@ def organise(
     files_df = pd.DataFrame()
     for root in ordered:
         subtree_files = tree.subtree_files(root)
-        subtree_files_df = pd.DataFrame(subtree_files, columns=[ColNames.FILE_PATH])
-        subtree_files_df = subtree_files_df.loc[~subtree_files_df[ColNames.FILE_PATH].isin(files_df.get(ColNames.FILE_PATH, pd.Series()))]
-        subtree_files_df[ColNames.ROOT] = root
-        subtree_files_df[ColNames.FILE_DIR_DEPTH] = subtree_files_df[ColNames.FILE_PATH].apply(lambda filepath: depth_from_path(filepath, root))
-        subtree_files_df[ColNames.FILE_NAME] = subtree_files_df[ColNames.FILE_PATH].apply(os.path.basename)
-        subtree_files_df[ColNames.FILE_EXT] = subtree_files_df[ColNames.FILE_PATH].apply(lambda filepath: parse_filename(os.path.basename(filepath))[1].upper())
-        subtree_files_df = subtree_files_df.merge(ref_df[ColNames.FILE_CATEGORY], how="left", left_on=ColNames.FILE_EXT, right_index=True)
-        subtree_files_df[ColNames.FILE_CATEGORY] = subtree_files_df[ColNames.FILE_CATEGORY].fillna(FALLBACK_CATEGORY)
+        subtree_files_df = pd.DataFrame(subtree_files, columns=[c.FILE_PATH])
+        subtree_files_df = subtree_files_df.loc[~subtree_files_df[c.FILE_PATH].isin(files_df.get(c.FILE_PATH, pd.Series()))]
+        subtree_files_df[c.ROOT] = root
+        subtree_files_df[c.FILE_DIR_DEPTH] = subtree_files_df[c.FILE_PATH].apply(lambda filepath: depth_from_path(filepath, root))
+        subtree_files_df[c.FILE_NAME] = subtree_files_df[c.FILE_PATH].apply(os.path.basename)
+        subtree_files_df[c.FILE_STEM] = subtree_files_df[c.FILE_NAME].apply(get_stem)
+        subtree_files_df[c.FILE_EXT] = subtree_files_df[c.FILE_NAME].apply(get_ext)
+        subtree_files_df[c.FILE_EXT_UPPER] = subtree_files_df[c.FILE_EXT].str.lstrip('.').str.upper()
+        subtree_files_df = subtree_files_df.merge(ref_df[c.FILE_CATEGORY], how="left", left_on=c.FILE_EXT_UPPER, right_index=True)
+        subtree_files_df[c.FILE_CATEGORY] = subtree_files_df[c.FILE_CATEGORY].fillna(FALLBACK_CATEGORY)
 
         if file_categories:
-            subtree_files_df = subtree_files_df.loc[subtree_files_df[ColNames.FILE_CATEGORY].isin(file_categories)]
+            subtree_files_df = subtree_files_df.loc[subtree_files_df[c.FILE_CATEGORY].isin(file_categories)]
 
         if subtree_files_df.empty:
             continue
@@ -297,15 +306,15 @@ def organise(
 
         # Select depth to process
         try:
-            by_depth = subtree_files_df.groupby([ColNames.ROOT, ColNames.FILE_DIR_DEPTH])[[ColNames.FILE_PATH]].count()
+            by_depth = subtree_files_df.groupby([c.ROOT, c.FILE_DIR_DEPTH])[[c.FILE_PATH]].count()
             print(by_depth)
-            user_depth = request_depth(by_depth.index.get_level_values(ColNames.FILE_DIR_DEPTH))
+            user_depth = request_depth(by_depth.index.get_level_values(c.FILE_DIR_DEPTH))
 
             if user_depth is None:
                 print("Directory skipped")
                 continue
                 
-            subtree_files_df = subtree_files_df.loc[subtree_files_df[ColNames.FILE_DIR_DEPTH].isin(list(range(user_depth + 1)))]
+            subtree_files_df = subtree_files_df.loc[subtree_files_df[c.FILE_DIR_DEPTH].isin(list(range(user_depth + 1)))]
             files_df = pd.concat([files_df, subtree_files_df], ignore_index=True)
 
         except KeyboardInterrupt:
@@ -314,96 +323,73 @@ def organise(
 
     ensure_not_empty(files_df, name="files")
 
-    # Save extensions under Other
-
     # Pre-processing
-    files_df[ColNames.EXIF_ARGS] = "".join(EXIFTOOL_ARGS)
-    files_df[dest(ColNames.ROOT)] = dest_root
-    files_df = add_os_stat(
-        src_col=dest(ColNames.ROOT),
-        stat_to_dest_cols = {
-            "st_dev": dest(ColNames.INODE_DEV),
-        }
-    ).run(files_df)
-    files_df = add_os_stat(
-        src_col=ColNames.FILE_PATH,
-        stat_to_dest_cols={
-            "st_dev": ColNames.INODE_DEV,
-            "st_ino": ColNames.INODE,
-            "st_size": ColNames.SIZE,
-            "st_mtime": ColNames.MODIFIED_AT,
-        }
-    ).run(files_df)
-    files_df = add_file_id([ColNames.INODE_DEV, ColNames.INODE], ColNames.FILE_ID).run(files_df)
-    files_df = files_df.set_index(ColNames.FILE_ID, drop=False)
+    files_df[c.EXIF_ARGS] = "".join(EXIFTOOL_ARGS)
+    files_df[c.DEST_ROOT] = dest_root
+    files_df[c.DEST_INODE_DEV] = os.stat(dest_root).st_dev
+    files_df = add_os_stat(c.FILE_PATH, {"st_dev": c.INODE_DEV , "st_ino": c.INODE, "st_size": c.SIZE, "st_mtime": c.MODIFIED_AT}).run(files_df) 
+    files_df[c.FILE_NAME_LOWER] = files_df[c.FILE_NAME].str.lower()
+    files_df[c.FILE_NAME_NUM] = files_df.groupby(c.FILE_NAME_LOWER).cumcount().astype(str).replace("0", pd.NA)
+    files_df[c.DEST_FILE_NAME] = (files_df[c.FILE_STEM] + "_" + files_df[c.FILE_NAME_NUM] + files_df[c.FILE_EXT]).fillna(files_df[c.FILE_NAME])
+    files_df[c.FILE_ID] = files_df[c.INODE_DEV].astype(str) + files_df[c.INODE].astype(str)
+    files_df = files_df.set_index(c.FILE_ID, drop=False)
 
     # Identify new and changed files
     in_cache = register.data.loc[register.data.index.intersection(files_df.index)]
-    date_match = files_df[ColNames.MODIFIED_AT].eq(in_cache[ColNames.MODIFIED_AT])
-    size_match = files_df[ColNames.SIZE].eq(in_cache[ColNames.SIZE])
-    args_match = files_df[ColNames.EXIF_ARGS].eq(in_cache[ColNames.EXIF_ARGS])
+    date_match = files_df[c.MODIFIED_AT].eq(in_cache[c.MODIFIED_AT])
+    size_match = files_df[c.SIZE].eq(in_cache[c.SIZE])
+    args_match = files_df[c.EXIF_ARGS].eq(in_cache[c.EXIF_ARGS])
     found = date_match | size_match | args_match # True for cached and unchanged
     print(bool_summary(found, desc="Check cache", label={True: "found", False: "not found"}))
 
     if not found.all():
 
         # Extract exif metadata
-        files_to_exif = files_df.loc[~found, ColNames.FILE_PATH].to_list()
+        files_to_exif = files_df.loc[~found, c.FILE_PATH].to_list()
         exif_results = list(tqdm(exif.extract(files_to_exif, args=EXIFTOOL_ARGS), total=len(files_to_exif), desc="Extract EXIF", bar_format=tqdm_bar()))
-        exif_df = pd.DataFrame(exif_results).rename(columns={"SourceFile":ColNames.FILE_PATH})
-        exif_df[ColNames.FILE_PATH] = exif_df[ColNames.FILE_PATH].apply(os.path.normpath)
-        exif_df = exif_df.merge(files_df[[ColNames.FILE_ID, ColNames.FILE_PATH]], how="left", on=ColNames.FILE_PATH).set_index(ColNames.FILE_ID)
-        print(bool_summary(exif_df[ColNames.FILE_PATH].notna()))
-        
+        exif_df = pd.DataFrame(exif_results).rename(columns={"SourceFile": c.FILE_PATH})
+        exif_df[c.FILE_PATH] = exif_df[c.FILE_PATH].apply(os.path.normpath)
+        exif_df = exif_df.merge(files_df[[c.FILE_ID, c.FILE_PATH]], how="left", on=c.FILE_PATH).set_index(c.FILE_ID)
+        print(bool_summary(exif_df[c.FILE_PATH].notna()))
+
         # Update cache
         new = exif_df.index.difference(in_cache.index)
         updated = exif_df.index.intersection(in_cache.index)
-        register.add(files_df.loc[new, register.data.columns])
-        metadata.add(exif_df.loc[new])
-        register.update(files_df.loc[updated, register.data.columns]) # ensure dtype alignment
-        metadata.update(exif_df.loc[updated]) # ensure dtype alignment
+        register.add(files_df.loc[new, register.data.columns]).update(files_df.loc[updated, register.data.columns]) # ensure dtype alignment
+        metadata.add(exif_df.loc[new]).update(exif_df.loc[updated]) # ensure dtype alignment
 
     # Enrich files with exif metadata
     metadata_cols = metadata_filter.select(metadata.data.columns)
     files_df = files_df.merge(metadata.data[metadata_cols], how="left", left_index=True, right_index=True)
-    # files_df = files_df.merge(ref_df[ColNames.FILE_CATEGORY], how="left", left_on=ColNames.EXIF_FILE_EXT, right_index=True)
-    # files_df[ColNames.FILE_CATEGORY] = files_df[ColNames.FILE_CATEGORY].fillna(FALLBACK_CATEGORY)
 
     # Resolve dest dir schema
     subsets = []
-    for cat, subset_df in files_df.groupby(ColNames.FILE_CATEGORY):
+    for cat, subset_df in files_df.groupby(c.FILE_CATEGORY):
         required_dims = [dim for dim, enabled in dir_structure.get(cat, {}).items() if enabled]
         for dim in required_dims:
             feature = subset_df.get(dim, pd.Series())
             if feature.empty:
-                if dim == label(dup(ColNames.FILE_HASH)):
-                    dup_size = dup(ColNames.SIZE)
-                    dup_hash = dup(ColNames.FILE_HASH)
-
-                    subset_df = add_duplicate_check(ColNames.SIZE, dup_size, keep=False).run(subset_df)
-                    subset_df = add_file_hash(ColNames.FILE_PATH, ColNames.FILE_HASH, cond=Condition(dup_size, "eq", True)).run(subset_df)
-                    subset_df = add_duplicate_check(ColNames.FILE_HASH, dup_hash, keep="first", cond=Condition(dup_size, "eq", True)).run(subset_df)
-                    subset_df = add_labels(dim, {"dup": Condition(dup_hash, "eq", True), "unique": Condition(dup_hash, "ne", True)}).run(subset_df)
-                elif dim == ColNames.EARLIEST_YEAR:
+                if dim == c.FILE_HASH_DUP_LABEL:
+                    subset_df[c.SIZE_DUP] = subset_df[c.SIZE].duplicated(keep=False)
+                    subset_df[c.FILE_HASH] = subset_df.loc[subset_df[c.SIZE_DUP], c.FILE_PATH].apply(calc_file_hash)
+                    subset_df[c.FILE_HASH_DUP] = subset_df.loc[subset_df[c.SIZE_DUP], c.FILE_HASH].duplicated(keep="first")
+                    subset_df[c.FILE_HASH_DUP_LABEL] = subset_df[c.FILE_HASH_DUP].map({True: "dup", False: "unique"}).fillna("unique")
+                elif dim == c.EARLIEST_YEAR:
                     date_cols = date_filter.select(subset_df.columns)
                     subset_df = add_earliest_year(date_cols, dim, DateParser()).run(subset_df)
-                elif dim == ColNames.IMAGE_COUNTRY:
-                    subset_df = add_image_country([ColNames.EXIF_GPS_LATITUDE, ColNames.EXIF_GPS_LONGITUDE], dim, RGeocoder(mode=1, verbose=False)).run(subset_df)
-                elif dim == ColNames.WORKSHEETS_COUNT:
-                    subset_df = add_n_worksheets([ColNames.XML_HEADING_PAIRS], dim).run(subset_df)
+                elif dim == c.IMAGE_COUNTRY:
+                    geocoder = RGeocoder(mode=1, verbose=False)
+                    subset_df[c.IMAGE_COUNTRY] = [get_country(lat, lon, geocoder) for lat, lon in zip(subset_df[c.EXIF_GPS_LATITUDE], subset_df[c.EXIF_GPS_LONGITUDE])]
+                elif dim == c.WORKSHEETS_COUNT:
+                    subset_df = add_n_worksheets([c.XML_HEADING_PAIRS], dim).run(subset_df)
                 else:
                     raise ValueError(f"Calculation logic is absent for {dim}")
-        subset_df = assemble_dest_dir([dest(ColNames.ROOT), ColNames.FILE_CATEGORY, *required_dims], dest(ColNames.FILE_DIR_PATH)).run(subset_df)
+        subset_df = build_path([c.DEST_ROOT, c.FILE_CATEGORY, *required_dims, c.DEST_FILE_NAME], c.DEST_FILE_PATH).run(subset_df)
         subsets.append(subset_df)
     files_df = pd.concat(subsets)
 
-    # Assemble dest file path
-    files_df = add_unique_filename(ColNames.FILE_NAME, dest(ColNames.FILE_NAME)).run(files_df)
-    files_df = add_file_path([dest(ColNames.FILE_DIR_PATH), dest(ColNames.FILE_NAME)], dest(ColNames.FILE_PATH)).run(files_df)
-
     # Run operation pipeline
-    execute_op(files_df, register, metadata, op_name, timestamp)
-
+    execute_op(files_df, register, metadata, op_func, timestamp)
     # Save summary
     save_summary(files_df, timestamp)
 
@@ -417,13 +403,13 @@ def main():
 
     # load ref data
     ref_data = pd.read_csv(EXT_TO_CATEGORY_PATH, encoding="cp852") # review  ecnoding issue
-    file_categories = sorted(ref_data[ColNames.FILE_CATEGORY].unique())
+    file_categories = sorted(ref_data[c.FILE_CATEGORY].unique())
 
     # organise command
     org = subparsers.add_parser("organise")
-    org.add_argument("--op", choices=OPERATIONS, default="copy")
     org.add_argument("--src", required=True, nargs="+", help="Source directories")
     org.add_argument("--dest", required=True, help="Destination directory")
+    org.add_argument("--op", choices=OPERATIONS, default="copy")
     org.add_argument("--cat", choices=file_categories, nargs="+", default=None, help="Select file category")
     org.add_argument("--clear", action="store_true", help="Clear cache tables")
 
@@ -434,9 +420,9 @@ def main():
 
     # restore command
     res = subparsers.add_parser("restore")
-    res.add_argument("--op", choices=OPERATIONS, default="copy")
     res.add_argument("--run_id", help="Data for restore")
     res.add_argument("--last", action="store_true", help="Restore from last run")
+    res.add_argument("--op", choices=OPERATIONS, default="move")
 
     args = parser.parse_args()
 
@@ -457,8 +443,8 @@ def main():
        organise(
             src_roots=args.src,
             dest_root=args.dest,
-            op_name=args.op,
             config=config,
+            op_name=args.op,
             file_categories=args.cat,
             clear_cache=args.clear,
         )

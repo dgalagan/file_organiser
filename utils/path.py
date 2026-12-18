@@ -1,4 +1,5 @@
 import ctypes
+import hashlib
 import os
 import shutil
 from typing import Iterable, Iterator
@@ -9,10 +10,10 @@ def is_path(path: str) -> bool:
     return os.path.exists(path)
 
 def is_parent(path: str, of_path: str) -> bool:
-    if not is_path(path):
-        raise ValueError(f"Provided path '{path}' does not exists")
-    elif not is_path(of_path):
-        raise ValueError(f"Provided path '{of_path}' does not exist")
+    # if not is_path(path):
+    #     raise ValueError(f"Provided path '{path}' does not exists")
+    # elif not is_path(of_path):
+    #     raise ValueError(f"Provided path '{of_path}' does not exist")
     common_path = get_common_path([path, of_path]) 
     return path == common_path and path != of_path
 
@@ -132,6 +133,12 @@ def get_file_dir(path: str) -> str:
 def get_filename(path) -> str:
     return os.path.basename(path)
 
+def get_stem(filename: str) -> str:
+    return os.path.splitext(filename)[0]
+
+def get_ext(filename: str) -> str:
+    return os.path.splitext(filename)[1]
+
 def parse_filename(filename: str, separator: str = "."):
     filename = strip_text(filename, char_to_remove=separator) # remove leading and trailing dots
     stem, ext = os.path.splitext(filename)
@@ -167,6 +174,28 @@ def copy(src_path: str, dest_path: str) -> bool:
     except Exception as e:
         # implement logging
         return False
+
+def load_os_stat(path: str, metrics: list[str]) -> dict:
+    try:
+        stat = os.stat(path)
+        return {metric: getattr(stat, metric) for metric in metrics}
+    except (OSError, FileNotFoundError):
+        # implement logging
+        return {metric: None for metric in metrics}
+
+def calc_file_hash(path: str, hash_algo: str = "md5", buf_size: int = 65536) -> str:
+    try:
+        # hashlib.algorithms_available
+        hash_func = hashlib.new(hash_algo)
+        with open(path, "rb") as f:
+            while True:
+                data = f.read(buf_size)
+                if not data:
+                    break
+                hash_func.update(data)
+        return hash_func.hexdigest()
+    except PermissionError:
+        return ""
 
 # Dirs specific
 def is_dir(path:str) -> bool:
