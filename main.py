@@ -381,7 +381,7 @@ def organise(
                     subset_df = add_earliest_year(date_cols, dim, DateParser()).run(subset_df)
                 elif dim == c.COUNTRY:
                     mask = subset_df[c.EXIF_GPS_LAT].notna() & subset_df[c.EXIF_GPS_LONG].notna()
-                    subset_df[c.LAT_LONG] = pd.Series(zip(subset_df.loc[mask, c.EXIF_GPS_LAT], subset_df.loc[mask, c.EXIF_GPS_LONG]), index=mask.index[mask])
+                    subset_df.loc[mask, c.LAT_LONG] = list(zip(subset_df.loc[mask, c.EXIF_GPS_LAT], subset_df.loc[mask, c.EXIF_GPS_LONG]))
                     subset_df.loc[mask, c.GEO_DATA] = rg.search(subset_df.loc[mask, c.LAT_LONG].tolist(), verbose=False)
                     subset_df[c.COUNTRY] = subset_df[c.GEO_DATA].str.get("cc")
                 elif dim == c.WORKSHEETS_COUNT:
