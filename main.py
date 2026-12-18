@@ -14,7 +14,7 @@ from dataframe.load import JSONLoader
 import time
 import os
 import pandas as pd
-from reverse_geocoder import RGeocoder
+import reverse_geocoder as rg
 from typing import Callable
 from tqdm import tqdm
 from utils.checks import ensure_not_empty, ensure_drive_space
@@ -40,6 +40,7 @@ from utils.json import load_json, save_json
 # [df] in Combined filter if selected empty return AllCols
 # [df] ensure coherence of dtypes between different steps in df processing
 # [df] check read csv encoding cp852 for ref table read
+# [dir_structure] add extensions layer to Other category 
 
 # add
 # [Category 1]
@@ -80,18 +81,21 @@ class Config:
 ########### HELPERS ###########
 ###############################
 
-def get_country(lat: float, lon: float, geocoder: RGeocoder) -> str | None:
-    if pd.isna(lat) or pd.isna(lon):
-        return None
-    return geocoder.query([(lat, lon)])[0]["cc"]
-
-
 def latest_run_id() -> str:
     move_history = load_json("cache\\move_history.json")
     run_id = max(move_history.keys())
     if not run_id:
         raise ValueError("No runs to restore")
     return run_id
+
+
+def get_worksheets_count(heading_pairs: list, target_headings: list[str] = []) -> int:
+    if not isinstance(heading_pairs, list):
+        return None
+    for i, heading in enumerate(heading_pairs):
+        if heading in target_headings and i + 1 < len(heading_pairs):
+            return heading_pairs[i + 1]
+        return 0
 
 def collect_parents(paths: list[str]) -> dict[str: list[str]]:
     return {path: [parent for parent in get_parents(path) if parent in paths] for path in paths}
@@ -167,7 +171,6 @@ def execute_op(files_df: pd.DataFrame, register: Cache, metadata: Cache, op_func
         move_history[timestamp] = files_df[[c.ROOT, c.FILE_PATH]].to_dict(orient="index")
         save_json(move_history, "cache\\move_history.json")
 
-
 def save_summary(files_df: pd.DataFrame, timestamp) -> None:
     files_df = files_df.dropna(axis="columns", how="all")
     report_path = os.path.join(OUTPUT_DIR_PATH, f"{timestamp}{os.sep}organise.csv") # distinguish between restore and organise
@@ -240,7 +243,6 @@ def organise(
     ) -> None:
     
     # implement category consistency check
-    # save extensions under Other category
     
     print(f"{op_name.upper()} FILES")
 
@@ -377,11 +379,14 @@ def organise(
                 elif dim == c.EARLIEST_YEAR:
                     date_cols = date_filter.select(subset_df.columns)
                     subset_df = add_earliest_year(date_cols, dim, DateParser()).run(subset_df)
-                elif dim == c.IMAGE_COUNTRY:
-                    geocoder = RGeocoder(mode=1, verbose=False)
-                    subset_df[c.IMAGE_COUNTRY] = [get_country(lat, lon, geocoder) for lat, lon in zip(subset_df[c.EXIF_GPS_LATITUDE], subset_df[c.EXIF_GPS_LONGITUDE])]
+                elif dim == c.COUNTRY:
+                    mask = subset_df[c.EXIF_GPS_LAT].notna() & subset_df[c.EXIF_GPS_LONG].notna()
+                    subset_df[c.LAT_LONG] = pd.Series(zip(subset_df.loc[mask, c.EXIF_GPS_LAT], subset_df.loc[mask, c.EXIF_GPS_LONG]), index=mask.index[mask])
+                    subset_df.loc[mask, c.GEO_DATA] = rg.search(subset_df.loc[mask, c.LAT_LONG].tolist(), verbose=False)
+                    subset_df[c.COUNTRY] = subset_df[c.GEO_DATA].str.get("cc")
                 elif dim == c.WORKSHEETS_COUNT:
-                    subset_df = add_n_worksheets([c.XML_HEADING_PAIRS], dim).run(subset_df)
+                    # subset_df = add_n_worksheets([c.XML_HEADING_PAIRS], dim).run(subset_df)
+                    subset_df[c.XML_HEADING_PAIRS] = add_n_worksheets([c.XML_HEADING_PAIRS], dim).run(subset_df)
                 else:
                     raise ValueError(f"Calculation logic is absent for {dim}")
         subset_df = build_path([c.DEST_ROOT, c.FILE_CATEGORY, *required_dims, c.DEST_FILE_NAME], c.DEST_FILE_PATH).run(subset_df)

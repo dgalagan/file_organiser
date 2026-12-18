@@ -32,6 +32,12 @@ class ColNames:
     FILE_HASH_DUP = add_suffix(FILE_HASH, "Dup")
     FILE_HASH_DUP_LABEL = add_suffix(FILE_HASH_DUP, "Label")
 
+    EXIF_GPS_LAT = "EXIF:GPSLatitude"
+    EXIF_GPS_LONG = "EXIF:GPSLongitude"
+    LAT_LONG = "LatLong"
+    GEO_DATA = "GeoData"
+    COUNTRY = "Country"
+
     FILE_DIR_PATH = "FileDirPath"
     FILE_DIR_DEPTH = "FileDirDepth"
     FILE_PATH = "FilePath"
@@ -48,8 +54,6 @@ class ColNames:
 
     # EXIF COLUMNS
     EXIF_FILE_EXT = "File:FileTypeExtension"
-    EXIF_GPS_LATITUDE = "EXIF:GPSLatitude"
-    EXIF_GPS_LONGITUDE = "EXIF:GPSLongitude"
     EXIF_MODEL = "EXIF:Model"
     XML_HEADING_PAIRS = "XML:HeadingPairs"
 
@@ -63,7 +67,6 @@ class ColNames:
     # CALC COLUMNS
     CONSOLIDATED_EXT = "ConsolidatedExt"
     FILE_CATEGORY = "FileCategory"
-    IMAGE_COUNTRY = "ImageCountry"
     WORKSHEETS_COUNT = "WorksheetsCount"
     EARLIEST_YEAR = "EarliestYear"
 

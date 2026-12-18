@@ -2,7 +2,7 @@ from core.col_names import ColNames
 from core.parser import DateParser
 from dataframe.pipeline import Pipeline, Compute, Label, ExpandDict
 from dataframe.col_filter import NameFilter
-from dataframe.processor import ElementProcessor, RowProcessor, ColProcessor
+from dataframe.processor import ElementProcessor, RowProcessor
 from dataframe.predicate import Predicate, Condition, AllRows
 import datetime as dt
 import pandas as pd
@@ -35,23 +35,6 @@ def get_worksheets_count(heading_pairs: list, target_headings: list[str] = []) -
         if heading in target_headings and i + 1 < len(heading_pairs):
             return heading_pairs[i + 1]
         return 0
-
-# def calc_partial_hash(path: str, hash_algo: str, parts: int, read_cap: int) -> dict:
-#     hash_func = getattr(hashlib, hash_algo)
-#     file_size = os.path.getsize(path)
-#     file_parts = file_size // parts
-#     # remainder = file_size % parts
-#     byte_steps = [file_parts * step for step in range(parts)]
-#     combined_hash = hash_func()
-#     try:
-#         with open(path, "rb") as f:
-#             for byte_step in byte_steps:
-#                 f.seek(byte_step, 0)
-#                 data = f.read(read_cap)
-#                 combined_hash.update(data)
-#         return {"hash": combined_hash.hexdigest()}
-#     except PermissionError:
-#         return {"hash": ""}
 
 ###############################
 #### DF PIPELINE FUNCTIONS ####
@@ -104,22 +87,6 @@ def add_earliest_year(src_cols: list[str], dest_col: str, date_parser: DateParse
             )
         ]
     )
-
-
-# def get_country(row: pd.Series, geocoder: RGeocoder) -> str | None:
-#     lat, lon = row[ColNames.EXIF_GPS_LATITUDE], row[ColNames.EXIF_GPS_LONGITUDE]
-#     if pd.isna(lat) or pd.isna(lon):
-#         return None
-#     return geocoder.query([(lat, lon)])[0]["cc"]
-
-
-# def add_image_country(src_cols: list[str], dest_col: str, geocoder: RGeocoder, cond: AllRows | Condition = AllRows()):
-#     return Compute(
-#         RowProcessor(get_country, geocoder=geocoder),
-#         NameFilter(src_cols),
-#         dest_col=dest_col,
-#         where=cond
-#     )
 
 def add_n_worksheets(src_cols: list[str], dest_col: str, cond: AllRows | Condition = AllRows()):
     return Compute(

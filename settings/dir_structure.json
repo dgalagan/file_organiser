@@ -68,7 +68,7 @@
         "FileHashDupLabel": true,
         "EarliestYear": true,
         "EXIF:Model": true,
-        "ImageCountry": true
+        "Country": true
     },
     "Script": {
         "FileHashDupLabel": true,
