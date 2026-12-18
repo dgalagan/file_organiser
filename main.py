@@ -33,6 +33,8 @@ from utils.json import load_json, save_json
 # [info] level-position on the global ruler (levels from drive)
 # [info] depth-subtree depth below dir (dir itself = 0)
 
+# [error] df.loc[mask, col] = [(0,0)] * len(subset) does not work "Must have equal len keys and value when setting with an ndarray"
+
 # [scan_directories] instead of os.walk(), create recursion based on os.scandir()
 # [scan_directories] try while loop / stack approach
 # [df] rename Predicate class into RowMask or RowFilter, remove where from Compute and Transform
@@ -381,8 +383,8 @@ def organise(
                     subset_df = add_earliest_year(date_cols, dim, DateParser()).run(subset_df)
                 elif dim == c.COUNTRY:
                     mask = subset_df[c.EXIF_GPS_LAT].notna() & subset_df[c.EXIF_GPS_LONG].notna()
-                    subset_df.loc[mask, c.LAT_LONG] = list(zip(subset_df.loc[mask, c.EXIF_GPS_LAT], subset_df.loc[mask, c.EXIF_GPS_LONG]))
-                    subset_df.loc[mask, c.GEO_DATA] = rg.search(subset_df.loc[mask, c.LAT_LONG].tolist(), verbose=False)
+                    subset_df[c.LAT_LONG] = pd.Series(zip(subset_df.loc[mask, c.EXIF_GPS_LAT], subset_df.loc[mask, c.EXIF_GPS_LONG]), index=mask.index[mask])
+                    subset_df[c.GEO_DATA] = pd.Series(rg.search(subset_df.loc[mask, c.LAT_LONG].tolist(), mode=1, verbose=False), index=mask.index[mask])
                     subset_df[c.COUNTRY] = subset_df[c.GEO_DATA].str.get("cc")
                 elif dim == c.WORKSHEETS_COUNT:
                     # subset_df = add_n_worksheets([c.XML_HEADING_PAIRS], dim).run(subset_df)
