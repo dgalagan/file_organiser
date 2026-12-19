@@ -28,14 +28,6 @@ def get_earliest_year(row: pd.Series) -> int:
         timestamp = 0.0
     return dt.datetime.fromtimestamp(timestamp).year
 
-def get_worksheets_count(heading_pairs: list, target_headings: list[str] = []) -> int:
-    if not isinstance(heading_pairs, list):
-        return None
-    for i, heading in enumerate(heading_pairs):
-        if heading in target_headings and i + 1 < len(heading_pairs):
-            return heading_pairs[i + 1]
-        return 0
-
 ###############################
 #### DF PIPELINE FUNCTIONS ####
 ###############################
@@ -86,14 +78,6 @@ def add_earliest_year(src_cols: list[str], dest_col: str, date_parser: DateParse
                 where=cond 
             )
         ]
-    )
-
-def add_n_worksheets(src_cols: list[str], dest_col: str, cond: AllRows | Condition = AllRows()):
-    return Compute(
-        ElementProcessor(get_worksheets_count, target_headings=["Worksheets", "Листы"]),
-        NameFilter(src_cols), 
-        dest_col=dest_col,
-        where=cond
     )
 
 def build_path(src_cols: list[str], dest_col: str, cond: AllRows | Condition = AllRows()):

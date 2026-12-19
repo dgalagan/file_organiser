@@ -383,12 +383,14 @@ def organise(
                     subset_df = add_earliest_year(date_cols, dim, DateParser()).run(subset_df)
                 elif dim == c.COUNTRY:
                     mask = subset_df[c.EXIF_GPS_LAT].notna() & subset_df[c.EXIF_GPS_LONG].notna()
-                    subset_df[c.LAT_LONG] = pd.Series(zip(subset_df.loc[mask, c.EXIF_GPS_LAT], subset_df.loc[mask, c.EXIF_GPS_LONG]), index=mask.index[mask])
-                    subset_df[c.GEO_DATA] = pd.Series(rg.search(subset_df.loc[mask, c.LAT_LONG].tolist(), mode=1, verbose=False), index=mask.index[mask])
+                    mask_index = mask.index[mask]
+                    subset_df[c.LAT_LONG] = pd.Series(zip(subset_df.loc[mask, c.EXIF_GPS_LAT], subset_df.loc[mask, c.EXIF_GPS_LONG]), index=mask_index)
+                    subset_df[c.GEO_DATA] = pd.Series(rg.search(subset_df.loc[mask, c.LAT_LONG].tolist(), mode=1, verbose=False), index=mask_index)
                     subset_df[c.COUNTRY] = subset_df[c.GEO_DATA].str.get("cc")
                 elif dim == c.WORKSHEETS_COUNT:
-                    # subset_df = add_n_worksheets([c.XML_HEADING_PAIRS], dim).run(subset_df)
-                    subset_df[c.XML_HEADING_PAIRS] = add_n_worksheets([c.XML_HEADING_PAIRS], dim).run(subset_df)
+                    mask = subset_df[c.XML_HEADING_PAIRS].notna()
+                    subset_df[c.XML_HEADING_PAIRS] = subset_df.loc[mask, c.XML_HEADING_PAIRS].apply(lambda pairs: dict(zip(pairs[::2], pairs[1::2])))
+                    subset_df[c.WORKSHEETS_COUNT] = pd.json_normalize(subset_df.loc[mask, c.XML_HEADING_PAIRS])[["Листы", "Worksheets"]].sum(axis=1)
                 else:
                     raise ValueError(f"Calculation logic is absent for {dim}")
         subset_df = build_path([c.DEST_ROOT, c.FILE_CATEGORY, *required_dims, c.DEST_FILE_NAME], c.DEST_FILE_PATH).run(subset_df)
