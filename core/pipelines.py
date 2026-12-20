@@ -14,9 +14,6 @@ from typing import Literal
 ########### HELPERS ###########
 ###############################
 
-def duplicated(df: pd.DataFrame, keep: Literal[False, "first", "last"]) -> pd.DataFrame:
-    return df.duplicated(keep=keep)
-
 def get_earliest_year(row: pd.Series) -> int:
     timestamp = row.min()
     if pd.isna(timestamp):
