@@ -10,8 +10,6 @@ from utils.path import load_os_stat
 import os
 from typing import Literal
 
-StatMetrics = Literal["st_size", "st_mtime", "st_dev", "st_ino"]
-
 ###############################
 ########### HELPERS ###########
 ###############################

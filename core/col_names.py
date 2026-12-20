@@ -18,7 +18,10 @@ class ColNames:
 
     FILE_EXT = "FileExt"
     FILE_EXT_UPPER = add_suffix(FILE_NAME, "Upper")
-
+    
+    FILE_PATH = "FilePath"
+    DEST_FILE_PATH = add_prefix(FILE_PATH, "Dest")
+    
     SIZE = "Size"
     SIZE_DUP = add_suffix(SIZE, "Dup")
 
@@ -28,23 +31,18 @@ class ColNames:
     INODE = "Inode"
     DEST_INODE = add_prefix(INODE, "Dest")
 
+    FILE_ID = "CacheKey"
+    DEST_FILE_ID = add_prefix(FILE_ID, "Dest")
+
     FILE_HASH = "FileHash"
     FILE_HASH_DUP = add_suffix(FILE_HASH, "Dup")
     FILE_HASH_DUP_LABEL = add_suffix(FILE_HASH_DUP, "Label")
 
     FILE_DIR_PATH = "FileDirPath"
     FILE_DIR_DEPTH = "FileDirDepth"
-    FILE_PATH = "FilePath"
     OS_STAT = "StatObject"
     MODIFIED_AT = "ModifiedAt"
-    INODE = "Inode"
-    FILE_ID = "CacheKey"
-    FILE_HASH = "FileHash"
     EXIF_ARGS = "ExifArgs"
-    DEST_FILE_PATH = add_prefix(FILE_PATH, "Dest")
-    DEST_FILE_DIR_PATH = add_prefix(FILE_DIR_DEPTH, "Dest")
-    DEST_FILE_ID = add_prefix(FILE_ID, "Dest")
-
 
     # EXIF COLUMNS
     EXIF_FILE_EXT = "File:FileTypeExtension"
