@@ -7,7 +7,7 @@ from core.col_filter_presets import  metadata_filter, date_filter
 from core.dir_tree import DirTree
 from core.parser import DateParser
 from core.exif import Exif
-from core.pipelines import add_os_stat, build_path, add_n_worksheets, add_earliest_year
+from core.pipelines import add_os_stat, build_path, add_earliest_year
 from dataclasses import dataclass
 from dataframe.write import CSVWriter, JSONWriter
 from dataframe.load import JSONLoader
@@ -90,14 +90,6 @@ def latest_run_id() -> str:
         raise ValueError("No runs to restore")
     return run_id
 
-
-def get_worksheets_count(heading_pairs: list, target_headings: list[str] = []) -> int:
-    if not isinstance(heading_pairs, list):
-        return None
-    for i, heading in enumerate(heading_pairs):
-        if heading in target_headings and i + 1 < len(heading_pairs):
-            return heading_pairs[i + 1]
-        return 0
 
 def collect_parents(paths: list[str]) -> dict[str: list[str]]:
     return {path: [parent for parent in get_parents(path) if parent in paths] for path in paths}
@@ -331,7 +323,7 @@ def organise(
     files_df[c.EXIF_ARGS] = "".join(EXIFTOOL_ARGS)
     files_df[c.DEST_ROOT] = dest_root
     files_df[c.DEST_INODE_DEV] = os.stat(dest_root).st_dev
-    files_df = add_os_stat(c.FILE_PATH, {"st_dev": c.INODE_DEV , "st_ino": c.INODE, "st_size": c.SIZE, "st_mtime": c.MODIFIED_AT}).run(files_df) 
+    files_df = add_os_stat(c.FILE_PATH, {"st_dev": c.INODE_DEV , "st_ino": c.INODE, "st_size": c.SIZE, "st_mtime": c.MODIFIED_AT}).run(files_df)
     files_df[c.FILE_NAME_LOWER] = files_df[c.FILE_NAME].str.lower()
     files_df[c.FILE_NAME_NUM] = files_df.groupby(c.FILE_NAME_LOWER).cumcount().astype(str).replace("0", pd.NA)
     files_df[c.DEST_FILE_NAME] = (files_df[c.FILE_STEM] + "_" + files_df[c.FILE_NAME_NUM] + files_df[c.FILE_EXT]).fillna(files_df[c.FILE_NAME])
