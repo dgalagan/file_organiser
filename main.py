@@ -15,7 +15,7 @@ import time
 import os
 import pandas as pd
 import reverse_geocoder as rg
-from typing import Callable
+from typing import Any, Callable, Literal
 from tqdm import tqdm
 from utils.checks import ensure_not_empty, ensure_drive_space
 from utils.prompts import request_move_approval, request_depth
@@ -54,6 +54,8 @@ from utils.json import load_json, save_json
 #      |__EarliestYear
 #         |__Category Specific Dim
 
+StatFields = Literal["st_size", "st_mtime", "st_dev", "st_ino"]
+
 EXIFTOOL_PATH = "D:/Development/Software/Projects/file_organiser/bin/exif/exiftool(-k).exe"
 EXIFTOOL_ARGS = ["-j", "-G", "-all", "--File:Directory"]
 EXIFTOOL_ENCODING = "utf-8"
@@ -89,6 +91,13 @@ def latest_run_id() -> str:
     if not run_id:
         raise ValueError("No runs to restore")
     return run_id
+
+
+def stat_to_dict(stat: os.stat_result) -> dict[str, Any]:
+    return {attr: getattr(stat, attr) for attr in dir(stat) if attr.startswith("st")}
+
+def stat_records(stat: os.stat_result, fields: list[str]) -> dict[str, Any]:
+    return {field: getattr(stat, field) for field in fields}
 
 
 def collect_parents(paths: list[str]) -> dict[str: list[str]]:
@@ -142,8 +151,12 @@ def execute_op(files_df: pd.DataFrame, register: Cache, metadata: Cache, op_func
     files_df["op_result"] = [op_func(src, dest) for src, dest in tqdm(src_dest_pairs, desc=op_name.capitalize(), bar_format=tqdm_bar())]
     print(bool_summary(files_df["op_result"], label={True: "done", False: "failed"}))
     files_df = files_df.loc[files_df["op_result"]]
-    files_df = add_os_stat(src_col=c.DEST_FILE_PATH, stat_to_dest_cols={"st_ino": c.DEST_INODE}).run(files_df)
-    files_df[c.DEST_FILE_ID] = (files_df[c.DEST_INODE_DEV].astype(str) + files_df[c.DEST_INODE].astype(str))
+
+    files_df[c.OS_STAT] = files_df[c.DEST_FILE_PATH].apply(os.stat).apply(stat_records, fields=["st_ino"])
+    files_df = files_df.join(pd.json_normalize(files_df[c.OS_STAT]))
+    files_df = files_df.rename(columns={"st_ino": c.DEST_INODE})
+    
+    files_df[c.DEST_FILE_ID] = files_df[c.DEST_INODE_DEV].astype(str) + files_df[c.DEST_INODE].astype(str)
     files_df = files_df.set_index(c.DEST_FILE_ID, drop=False)
 
     # Update cache
@@ -276,7 +289,7 @@ def organise(
     tree = DirTree([src_root for src_root, parents in parents_lookup.items() if not parents])
     ordered = {path: parents for path, parents in sorted(parents_lookup.items(), key=lambda parents: parents[0])}
 
-    files_df = pd.DataFrame()
+    files_df = pd.DataFrame() 
     for root in ordered:
         subtree_files = tree.subtree_files(root)
         subtree_files_df = pd.DataFrame(subtree_files, columns=[c.FILE_PATH])
@@ -323,10 +336,15 @@ def organise(
     files_df[c.EXIF_ARGS] = "".join(EXIFTOOL_ARGS)
     files_df[c.DEST_ROOT] = dest_root
     files_df[c.DEST_INODE_DEV] = os.stat(dest_root).st_dev
-    files_df = add_os_stat(c.FILE_PATH, {"st_dev": c.INODE_DEV , "st_ino": c.INODE, "st_size": c.SIZE, "st_mtime": c.MODIFIED_AT}).run(files_df)
+    
+    files_df[c.OS_STAT] = files_df[c.FILE_PATH].apply(os.stat).apply(stat_records, fields=["st_dev", "st_ino", "st_size", "st_mtime"])
+    files_df = files_df.join(pd.json_normalize(files_df[c.OS_STAT]))
+    files_df = files_df.rename(columns={"st_dev": c.INODE_DEV , "st_ino": c.INODE, "st_size": c.SIZE, "st_mtime": c.MODIFIED_AT})
+    
     files_df[c.FILE_NAME_LOWER] = files_df[c.FILE_NAME].str.lower()
     files_df[c.FILE_NAME_NUM] = files_df.groupby(c.FILE_NAME_LOWER).cumcount().astype(str).replace("0", pd.NA)
     files_df[c.DEST_FILE_NAME] = (files_df[c.FILE_STEM] + "_" + files_df[c.FILE_NAME_NUM] + files_df[c.FILE_EXT]).fillna(files_df[c.FILE_NAME])
+    
     files_df[c.FILE_ID] = files_df[c.INODE_DEV].astype(str) + files_df[c.INODE].astype(str)
     files_df = files_df.set_index(c.FILE_ID, drop=False)
 

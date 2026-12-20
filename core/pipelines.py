@@ -1,16 +1,14 @@
 from core.col_names import ColNames
 from core.parser import DateParser
-from dataframe.pipeline import Pipeline, Compute, Label, ExpandDict
+from dataframe.pipeline import Pipeline, Compute, Label
 from dataframe.col_filter import NameFilter
 from dataframe.processor import ElementProcessor, RowProcessor
 from dataframe.predicate import Predicate, Condition, AllRows
 import datetime as dt
 import pandas as pd
-from utils.path import load_os_stat
 import os
 from typing import Literal
 
-StatMetrics = Literal["st_size", "st_mtime", "st_dev", "st_ino"]
 
 ###############################
 ########### HELPERS ###########
@@ -31,31 +29,6 @@ def get_earliest_year(row: pd.Series) -> int:
 ###############################
 #### DF PIPELINE FUNCTIONS ####
 ###############################
-
-def add_os_stat(src_col: str, stat_to_dest_cols: dict[StatMetrics, str]):
-    '''
-    Write OS stat metric(s) of path(s) from src_col to the column(s) defined
-    in stat_to_dest_col.
-    '''
-    # Type check
-    if not isinstance(src_col, str):
-        raise TypeError(f"Source column must be str, got {type(src_col)}")
-    if not isinstance(stat_to_dest_cols, dict):
-        raise TypeError(f"Metric to destination column must be dict, got {type(stat_to_dest_cols)}")
-    
-    return Pipeline(
-        [
-            Compute(
-                ElementProcessor(load_os_stat, metrics=stat_to_dest_cols.keys()),
-                NameFilter(src_col),
-                dest_col=ColNames.OS_STAT
-            ),
-            ExpandDict(
-                col=ColNames.OS_STAT,
-                key_to_col=stat_to_dest_cols,
-            )
-        ]
-    )
 
 def add_labels(dest_col: str, label_map: dict[str, Predicate]):
     return Label(
