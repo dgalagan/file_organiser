@@ -24,12 +24,6 @@ def get_earliest_year(row: pd.Series) -> int:
 #### DF PIPELINE FUNCTIONS ####
 ###############################
 
-def add_labels(dest_col: str, label_map: dict[str, Predicate]):
-    return Label(
-        dest_col=dest_col,
-        label_to_cond=label_map
-    )
-
 def add_earliest_year(src_cols: list[str], dest_col: str, date_parser: DateParser, cond: AllRows | Condition = AllRows()):
     return Pipeline(
         [
