@@ -54,7 +54,10 @@ from utils.json import load_json, save_json
 #      |__EarliestYear
 #         |__Category Specific Dim
 
-StatFields = Literal["st_size", "st_mtime", "st_dev", "st_ino"]
+# https://tedboy.github.io/python_stdlib/generated/generated/os.stat_result.html
+StatFields = Literal[
+    "st_mode", "st_ino", "st_dev", "st_nlink", "st_uid", "st_gid", "st_size", "st_atime", "st_mtime", "st_ctime"
+]
 
 EXIFTOOL_PATH = "D:/Development/Software/Projects/file_organiser/bin/exif/exiftool(-k).exe"
 EXIFTOOL_ARGS = ["-j", "-G", "-all", "--File:Directory"]
@@ -64,6 +67,7 @@ EXIFTOOL_BATCH_SIZE = 50
 FALLBACK_CATEGORY = "Other"
 
 OPERATIONS = {"copy": copy, "move": move}
+
 REGISTRY_SCHEMA = {
     c.ROOT: "str",
     c.FILE_PATH: "str",
@@ -93,10 +97,10 @@ def latest_run_id() -> str:
     return run_id
 
 
-def stat_to_dict(stat: os.stat_result) -> dict[str, Any]:
+def stat_to_dict(stat: os.stat_result) -> dict[StatFields, Any]:
     return {attr: getattr(stat, attr) for attr in dir(stat) if attr.startswith("st")}
 
-def stat_records(stat: os.stat_result, fields: list[str]) -> dict[str, Any]:
+def stat_records(stat: os.stat_result, fields: list[StatFields]) -> dict[StatFields, Any]:
     return {field: getattr(stat, field) for field in fields}
 
 
