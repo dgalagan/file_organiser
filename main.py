@@ -7,7 +7,7 @@ from core.col_filter_presets import  metadata_filter, date_filter
 from core.dir_tree import DirTree
 from core.parser import DateParser
 from core.exif import Exif
-from core.pipelines import add_os_stat, build_path, add_earliest_year
+from core.pipelines import add_earliest_year
 from dataclasses import dataclass
 from dataframe.write import CSVWriter, JSONWriter
 from dataframe.load import JSONLoader
@@ -340,15 +340,12 @@ def organise(
     files_df[c.EXIF_ARGS] = "".join(EXIFTOOL_ARGS)
     files_df[c.DEST_ROOT] = dest_root
     files_df[c.DEST_INODE_DEV] = os.stat(dest_root).st_dev
-    
     files_df[c.OS_STAT] = files_df[c.FILE_PATH].apply(os.stat).apply(stat_records, fields=["st_dev", "st_ino", "st_size", "st_mtime"])
     files_df = files_df.join(pd.json_normalize(files_df[c.OS_STAT]))
     files_df = files_df.rename(columns={"st_dev": c.INODE_DEV , "st_ino": c.INODE, "st_size": c.SIZE, "st_mtime": c.MODIFIED_AT})
-    
     files_df[c.FILE_NAME_LOWER] = files_df[c.FILE_NAME].str.lower()
     files_df[c.FILE_NAME_NUM] = files_df.groupby(c.FILE_NAME_LOWER).cumcount().astype(str).replace("0", pd.NA)
     files_df[c.DEST_FILE_NAME] = (files_df[c.FILE_STEM] + "_" + files_df[c.FILE_NAME_NUM] + files_df[c.FILE_EXT]).fillna(files_df[c.FILE_NAME])
-    
     files_df[c.FILE_ID] = files_df[c.INODE_DEV].astype(str) + files_df[c.INODE].astype(str)
     files_df = files_df.set_index(c.FILE_ID, drop=False)
 
@@ -404,10 +401,13 @@ def organise(
                 elif dim == c.WORKSHEETS_COUNT:
                     mask = subset_df[c.XML_HEADING_PAIRS].notna()
                     subset_df[c.XML_HEADING_PAIRS] = subset_df.loc[mask, c.XML_HEADING_PAIRS].apply(lambda pairs: dict(zip(pairs[::2], pairs[1::2])))
-                    subset_df[c.WORKSHEETS_COUNT] = pd.json_normalize(subset_df.loc[mask, c.XML_HEADING_PAIRS])[["Листы", "Worksheets"]].sum(axis=1)
+                    subset_df[c.WORKSHEETS_COUNT] = pd.json_normalize(subset_df.loc[mask, c.XML_HEADING_PAIRS]).filter(items=["Листы", "Worksheets"]).sum(axis=1)
                 else:
                     raise ValueError(f"Calculation logic is absent for {dim}")
-        subset_df = build_path([c.DEST_ROOT, c.FILE_CATEGORY, *required_dims, c.DEST_FILE_NAME], c.DEST_FILE_PATH).run(subset_df)
+        subset_df[c.DEST_FILE_PATH] = subset_df[[c.DEST_ROOT, c.FILE_CATEGORY, *required_dims, c.DEST_FILE_NAME]].apply(
+            lambda parts: os.sep.join(parts.dropna().astype(str)),
+            axis=1
+        )
         subsets.append(subset_df)
     files_df = pd.concat(subsets)
 
@@ -488,3 +488,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+    

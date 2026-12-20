@@ -62,6 +62,6 @@ class DateParser:
             self.summary[chars_pattern]["failed_dates"].append(date_str)
             self.summary[chars_pattern]["failed"] += 1
             return None
-    
+
     def get_summary(self):
         return self.summary

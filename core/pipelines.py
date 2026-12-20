@@ -17,9 +17,6 @@ from typing import Literal
 def duplicated(df: pd.DataFrame, keep: Literal[False, "first", "last"]) -> pd.DataFrame:
     return df.duplicated(keep=keep)
 
-def join_path_parts(row: pd.Series) -> str:
-    return os.sep.join([str(value) for value in row.values if pd.notna(value)])
-
 def get_earliest_year(row: pd.Series) -> int:
     timestamp = row.min()
     if pd.isna(timestamp):
@@ -51,12 +48,4 @@ def add_earliest_year(src_cols: list[str], dest_col: str, date_parser: DateParse
                 where=cond 
             )
         ]
-    )
-
-def build_path(src_cols: list[str], dest_col: str, cond: AllRows | Condition = AllRows()):
-    return Compute(
-        RowProcessor(join_path_parts),
-        col_filter=NameFilter(src_cols),
-        dest_col=dest_col,
-        where=cond
     )
