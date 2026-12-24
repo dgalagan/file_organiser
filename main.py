@@ -3,14 +3,14 @@ from cli.components import bool_summary, tqdm_bar
 from settings.constants import OUTPUT_DIR_PATH, REGISTER_PATH, METADATA_PATH, EXT_TO_CATEGORY_PATH, DIR_STRUCTURE_PATH
 from core.cache import Cache
 from core.col_names import ColNames as c, add_prefix
-from core.col_filter_presets import  metadata_filter, date_filter
+from core.col_filter_presets import  metadata_filter, CREATE_DT_KW, ACCESS_DT_KW, MODIFY_DT_KW
 from core.dir_tree import DirTree
-from core.parser import DateParser
+from core.parser import DateParser, DT_NULLS
 from core.exif import Exif
-from core.pipelines import add_earliest_year
 from dataclasses import dataclass
 from dataframe.write import CSVWriter, JSONWriter
 from dataframe.load import JSONLoader
+import numpy as np
 import time
 import os
 import pandas as pd
@@ -379,6 +379,7 @@ def organise(
 
     # Resolve dest dir schema
     subsets = []
+    date_parser = DateParser()
     for cat, subset_df in files_df.groupby(c.FILE_CATEGORY):
         required_dims = [dim for dim, enabled in dir_structure.get(cat, {}).items() if enabled]
         for dim in required_dims:
@@ -390,8 +391,23 @@ def organise(
                     subset_df[c.FILE_HASH_DUP] = subset_df.loc[subset_df[c.SIZE_DUP], c.FILE_HASH].duplicated(keep="first")
                     subset_df[c.FILE_HASH_DUP_LABEL] = subset_df[c.FILE_HASH_DUP].map({True: "dup", False: "unique"}).fillna("unique")
                 elif dim == c.EARLIEST_YEAR:
-                    date_cols = date_filter.select(subset_df.columns)
-                    subset_df = add_earliest_year(date_cols, dim, DateParser()).run(subset_df)
+                    # Select date columns
+                    dt_cols = subset_df.columns[subset_df.columns.str.contains('|'.join([*CREATE_DT_KW, *ACCESS_DT_KW, *MODIFY_DT_KW]), case=False)]
+                    # Cast and normalize dt columns
+                    subset_df[dt_cols] = subset_df[dt_cols].astype(str).replace([*DT_NULLS, ''], np.nan)
+                    #
+                    for dt_col in dt_cols:
+                        subset_df[dt_col] = pd.to_datetime(
+                            subset_df[dt_col]
+                            .str.removesuffix('Z')
+                            .str.removesuffix('--200')
+                            .str.removeprefix("D:")
+                            .str.replace('T', ' ')
+                            .dropna()
+                            .apply(date_parser.parse)
+                        )
+                    # Define earliest year
+                    subset_df[c.EARLIEST_YEAR] = subset_df[dt_cols].min(axis=1).dt.year
                 elif dim == c.COUNTRY:
                     mask = subset_df[c.EXIF_GPS_LAT].notna() & subset_df[c.EXIF_GPS_LONG].notna()
                     mask_index = mask.index[mask]
@@ -404,11 +420,13 @@ def organise(
                     subset_df[c.WORKSHEETS_COUNT] = pd.json_normalize(subset_df.loc[mask, c.XML_HEADING_PAIRS]).filter(items=["Листы", "Worksheets"]).sum(axis=1)
                 else:
                     raise ValueError(f"Calculation logic is absent for {dim}")
-        subset_df[c.DEST_FILE_PATH] = subset_df[[c.DEST_ROOT, c.FILE_CATEGORY, *required_dims, c.DEST_FILE_NAME]].apply(
-            lambda parts: os.sep.join(parts.dropna().astype(str)),
-            axis=1
+        # Build destination file path
+        subset_df[c.DEST_FILE_PATH] = (
+            subset_df[[c.DEST_ROOT, c.FILE_CATEGORY, *required_dims, c.DEST_FILE_NAME]]
+            .apply(lambda parts: os.sep.join(parts.dropna().astype(str)), axis=1)
         )
         subsets.append(subset_df)
+    # Assemble files dataframe
     files_df = pd.concat(subsets)
 
     # Run operation pipeline

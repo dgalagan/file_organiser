@@ -1,3 +1,4 @@
+import string
 from typing import Optional
 
 ESC = "\033"
@@ -52,20 +53,3 @@ def count_letters(text: str) -> int:
 
 def find_char_pos(text: str, char: str) -> int:
     return text.find(char)
-
-def get_chars_pattern(text: str) -> tuple[str, dict[int, str]]:
-    chars_pattern = ""
-    sep_args = {}
-    counter = 0
-    for char in text:
-        if char.isdigit():
-            chars_pattern += 'd' #digit
-        elif char.isalpha():
-            chars_pattern += 'l' #letter
-        elif char.isspace():
-            chars_pattern += 'w' #whitespace
-        else:
-            chars_pattern += 's' #other(separator)
-            sep_args['s' + str(counter)] = char
-            counter += 1
-    return chars_pattern, sep_args
