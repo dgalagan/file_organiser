@@ -175,14 +175,6 @@ def copy(src_path: str, dest_path: str) -> bool:
         # implement logging
         return False
 
-def load_os_stat(path: str, metrics: list[str]) -> dict:
-    try:
-        stat = os.stat(path)
-        return {metric: getattr(stat, metric) for metric in metrics}
-    except (OSError, FileNotFoundError):
-        # implement logging
-        return {metric: None for metric in metrics}
-
 def calc_file_hash(path: str, hash_algo: str = "md5", buf_size: int = 65536) -> str:
     try:
         # hashlib.algorithms_available

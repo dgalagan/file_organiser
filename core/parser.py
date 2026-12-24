@@ -1,67 +1,68 @@
 import datetime as dt
-import pandas as pd
-from utils.strings import get_chars_pattern
+import string
+from typing import ClassVar
+
+PATTERN_TABLE = str.maketrans(
+    string.ascii_letters+string.digits,
+    'l' * len(string.ascii_letters) + 'd' * len(string.digits)
+)
+DT_NULLS = [
+    "0000:00:00 00:00:00",
+    "0000:01:01 00:00:00",
+    "1980:00:00 00:00:00",
+    "1980:01:01 00:00:00",
+    "2008:00:00",
+    "2009:00:00",
+    "2010:00:00",
+    "2011:00:00",
+]
 
 class DateParser:
+    DT_FORMAT_BY_PATTERN: ClassVar[dict[str, str]] = {
+        "dddd":                             "%Y",
+        "dddddddd":                         "%Y%m%d",
+        "dddd:dd:dd":                       "%Y:%m:%d",
+        "dddddddddddddd":                   "%Y%m%d%H%M%S",
+        "dddd:dd:dd dd:dd:dd":              "%Y:%m:%d %H:%M:%S",
+        "dddd:dd:dd dd:dd+dd:dd":           "%Y:%m:%d %H:%M%z",
+        "dddd:dd:dd dd:dd-dd:dd":           "%Y:%m:%d %H:%M%z",
+        "dddd:dd:dd dd:dd:dd+dd:dd":        "%Y:%m:%d %H:%M:%S%z",
+        "dddd:dd:dd dd:dd:dd-dd:dd":        "%Y:%m:%d %H:%M:%S%z",
+        "dddd-dd-dd dd:dd:dd+dd:dd":        "%Y-%m-%d %H:%M:%S%z",
+        "dddd-dd-dd dd:dd:dd-dd:dd":        "%Y-%m-%d %H:%M:%S%z",
+        "dddd:dd:dd dd:dd:dd.d":            "%Y:%m:%d %H:%M:%S.%f",
+        "dddd:dd:dd dd:dd:dd.dd":           "%Y:%m:%d %H:%M:%S.%f",
+        "dddd:dd:dd dd:dd:dd.ddd":          "%Y:%m:%d %H:%M:%S.%f",
+        "dddd:dd:dd dd:dd:dd.dddd":         "%Y:%m:%d %H:%M:%S.%f",
+        "dddd:dd:dd dd:dd:dd.ddddd":        "%Y:%m:%d %H:%M:%S.%f",
+        "dddd:dd:dd dd:dd:dd.dddddd":       "%Y:%m:%d %H:%M:%S.%f",
+        "dddd:dd:dd dd:dd:dd.d+dd:dd":      "%Y:%m:%d %H:%M:%S.%f%z",
+        "dddd:dd:dd dd:dd:dd.dd+dd:dd":     "%Y:%m:%d %H:%M:%S.%f%z",
+        "dddd:dd:dd dd:dd:dd.ddd+dd:dd":    "%Y:%m:%d %H:%M:%S.%f%z",
+        "dddd:dd:dd dd:dd:dd.dddd+dd:dd":   "%Y:%m:%d %H:%M:%S.%f%z",
+        "dddd:dd:dd dd:dd:dd.ddddd+dd:dd":  "%Y:%m:%d %H:%M:%S.%f%z",
+        "dddd:dd:dd dd:dd:dd.dddddd+dd:dd": "%Y:%m:%d %H:%M:%S.%f%z",
+        "dddd:dd:dd dd:dd:dd.d-dd:dd":      "%Y:%m:%d %H:%M:%S.%f%z",
+        "dddd:dd:dd dd:dd:dd.dd-dd:dd":     "%Y:%m:%d %H:%M:%S.%f%z",
+        "dddd:dd:dd dd:dd:dd.ddd-dd:dd":    "%Y:%m:%d %H:%M:%S.%f%z",
+        "dddd:dd:dd dd:dd:dd.dddd-dd:dd":   "%Y:%m:%d %H:%M:%S.%f%z",
+        "dddd:dd:dd dd:dd:dd.ddddd-dd:dd":  "%Y:%m:%d %H:%M:%S.%f%z",
+        "dddd:dd:dd dd:dd:dd.dddddd-dd:dd": "%Y:%m:%d %H:%M:%S.%f%z",
+    }
+
     def __init__(self):
-        self.dt_patterns = {
-            "dddd":                             "%Y",
-            "ddddsddsdd":                       "%Y{s0}%m{s1}%d",
-            "ddddsddsddwddsdd":                 "%Y{s0}%m{s1}%d %H{s2}%M",
-            "ddddsddsddwddsddl":                "%Y{s0}%m{s1}%d %H{s2}%MZ",
-            "ddddsddsddwddsddsdd":              "%Y{s0}%m{s1}%d %H{s2}%M{s3}%S",
-            "ddddsddsddlddsddsdd":              "%Y{s0}%m{s1}%dT%H{s2}%M{s3}%S",
-            "ddddsddsddlddsddsddl":             "%Y{s0}%m{s1}%dT%H{s2}%M{s3}%SZ",
-            "ddddsddsddwddsddsddl":             "%Y{s0}%m{s1}%d %H{s2}%M{s3}%SZ",
-            "ddddsddsddlddsddsddsddsdd":        "%Y{s0}%m{s1}%dT%H{s2}%M{s3}%S%z",
-            "ddddsddsddwddsddsddsddsdd":        "%Y{s0}%m{s1}%d %H{s2}%M{s3}%S%z",
-            
-            "ddddsddsddwddsddsddsd":            "%Y{s0}%m{s1}%d %H{s2}%M{s3}%S{s4}%f",
-            "ddddsddsddwddsddsddsdd":           "%Y{s0}%m{s1}%d %H{s2}%M{s3}%S{s4}%f",
-            "ddddsddsddwddsddsddsddd":          "%Y{s0}%m{s1}%d %H{s2}%M{s3}%S{s4}%f",
-            "ddddsddsddwddsddsddsdddd":         "%Y{s0}%m{s1}%d %H{s2}%M{s3}%S{s4}%f",
-            "ddddsddsddwddsddsddsddddd":        "%Y{s0}%m{s1}%d %H{s2}%M{s3}%S{s4}%f",
-            "ddddsddsddwddsddsddsdddddd":       "%Y{s0}%m{s1}%d %H{s2}%M{s3}%S{s4}%f",
+        self.failed: list[str] = []
 
-            "ddddsddsddwddsddsddsdsddsdd":      "%Y{s0}%m{s1}%d %H{s2}%M{s3}%S{s4}%f%z",
-            "ddddsddsddwddsddsddsddsddsdd":     "%Y{s0}%m{s1}%d %H{s2}%M{s3}%S{s4}%f%z",
-            "ddddsddsddwddsddsddsdddsddsdd":    "%Y{s0}%m{s1}%d %H{s2}%M{s3}%S{s4}%f%z",
-            "ddddsddsddwddsddsddsddddsddsdd":   "%Y{s0}%m{s1}%d %H{s2}%M{s3}%S{s4}%f%z",
-            "ddddsddsddwddsddsddsdddddsddsdd":  "%Y{s0}%m{s1}%d %H{s2}%M{s3}%S{s4}%f%z",
-            "ddddsddsddwddsddsddsddddddsddsdd": "%Y{s0}%m{s1}%d %H{s2}%M{s3}%S{s4}%f%z",
-        }
-        self.dt_nulls = ["0000:00:00 00:00:00", "0000:01:01 00:00:00", "1980:00:00 00:00:00", "1980:01:01 00:00:00"]
-        self.summary = {dt_pattern: {"success": 0, "failed": 0, "null": 0, "failed_dates":[]} for dt_pattern in self.dt_patterns}
-
-    def parse(self, date):
-        # Do not process nan values
-        if pd.isna(date):
+    def parse(self, dt_str: str) -> float | None:
+        
+        if not isinstance(dt_str, str):
             return None
         
-        date_str = str(date) if not isinstance(date, str) else date
+        dt_format = self.DT_FORMAT_BY_PATTERN.get(dt_str.translate(PATTERN_TABLE))
 
-        # Parse the string into its structural character pattern and separators
-        chars_pattern, sep_args = get_chars_pattern(date_str)
-
-        # Log unvalidated patterns and skip processing if the format is unrecognized
-        if chars_pattern not in self.dt_patterns:
-            self.summary[chars_pattern] = {"success": 0, "failed": 0, "null": 0, "failed_dates":[]}
-
-        # Reject known null-equivalent or placeholder strings
-        if date_str in self.dt_nulls:
-            self.summary[chars_pattern]["null"] += 1
-            return None
-
-        # Dynamically build the datetime format string and parse it into a Unix timestamp
         try:
-            dt_strf = self.dt_patterns[chars_pattern].format(**sep_args)
-            timestamp = dt.datetime.strptime(date_str, dt_strf).timestamp()
-            self.summary[chars_pattern]["success"] += 1
-            return timestamp
-        except:
-            self.summary[chars_pattern]["failed_dates"].append(date_str)
-            self.summary[chars_pattern]["failed"] += 1
+            # timezone naive
+            return dt.datetime.strptime(dt_str, dt_format).replace(tzinfo=None)
+        except (ValueError, TypeError):
+            self.failed.append(dt_str)
             return None
-    
-    def get_summary(self):
-        return self.summary

@@ -1,9 +1,13 @@
 from core.col_names import ColNames
 from dataframe.col_filter import NameFilter, KeywordFilter, CombinedFilter
 
+CREATE_DT_KW: list[str] = ["createdate", "creationdate", "createddatetime", "datetimeoriginal", "datetimedigitized", "datetimecreated"]
+ACCESS_DT_KW: list[str] = ["accessdate", "lastplayed", "lastprinted"]
+MODIFY_DT_KW: list[str] = ["datemodify", "lastsaved", "lastupdated", "moddate", "modifydate", "metadatadate", "sourcemodified"]
+
 create_dt = CombinedFilter(
     [
-        NameFilter([ColNames.ID3_YEAR, ColNames.EXE_TIMESTAMP, ColNames.XMP_TIMESTAMP, ColNames.PNG_DATETIME, ColNames.COMPOSITE_DATETIME, ColNames.QT_PURCHASE_DATE]),
+        # NameFilter([ColNames.ID3_YEAR, ColNames.EXE_TIMESTAMP, ColNames.XMP_TIMESTAMP, ColNames.PNG_DATETIME, ColNames.COMPOSITE_DATETIME, ColNames.QT_PURCHASE_DATE]),
         KeywordFilter(["createdate", "creationdate", "createddatetime", "datetimeoriginal", "datetimedigitized", "datetimecreated"]),
         # "encodingtime", "profiledatetime", "retaildate", "ripdate", "releasetime", "originalreleaseyear"
     ]
@@ -15,6 +19,6 @@ registry_filter = NameFilter([ColNames.INODE_DEV, ColNames.ROOT, ColNames.FILE_P
 metadata_filter = CombinedFilter(
     [
         date_filter,
-        NameFilter([ColNames.EXIF_FILE_EXT, ColNames.EXIF_MODEL, ColNames.EXIF_GPS_LATITUDE, ColNames.EXIF_GPS_LONGITUDE, ColNames.XML_HEADING_PAIRS])
+        NameFilter([ColNames.EXIF_FILE_EXT, ColNames.EXIF_MODEL, ColNames.EXIF_GPS_LAT, ColNames.EXIF_GPS_LONG, ColNames.XML_HEADING_PAIRS])
     ]
 )

@@ -3,19 +3,19 @@ from cli.components import bool_summary, tqdm_bar
 from settings.constants import OUTPUT_DIR_PATH, REGISTER_PATH, METADATA_PATH, EXT_TO_CATEGORY_PATH, DIR_STRUCTURE_PATH
 from core.cache import Cache
 from core.col_names import ColNames as c, add_prefix
-from core.col_filter_presets import  metadata_filter, date_filter
+from core.col_filter_presets import  metadata_filter, CREATE_DT_KW, ACCESS_DT_KW, MODIFY_DT_KW
 from core.dir_tree import DirTree
-from core.parser import DateParser
+from core.parser import DateParser, DT_NULLS
 from core.exif import Exif
-from core.pipelines import add_os_stat, build_path, add_n_worksheets, add_earliest_year
 from dataclasses import dataclass
 from dataframe.write import CSVWriter, JSONWriter
 from dataframe.load import JSONLoader
+import numpy as np
 import time
 import os
 import pandas as pd
-from reverse_geocoder import RGeocoder
-from typing import Callable
+import reverse_geocoder as rg
+from typing import Any, Callable, Literal
 from tqdm import tqdm
 from utils.checks import ensure_not_empty, ensure_drive_space
 from utils.prompts import request_move_approval, request_depth
@@ -33,6 +33,8 @@ from utils.json import load_json, save_json
 # [info] level-position on the global ruler (levels from drive)
 # [info] depth-subtree depth below dir (dir itself = 0)
 
+# [error] df.loc[mask, col] = [(0,0)] * len(subset) does not work "Must have equal len keys and value when setting with an ndarray"
+
 # [scan_directories] instead of os.walk(), create recursion based on os.scandir()
 # [scan_directories] try while loop / stack approach
 # [df] rename Predicate class into RowMask or RowFilter, remove where from Compute and Transform
@@ -40,6 +42,7 @@ from utils.json import load_json, save_json
 # [df] in Combined filter if selected empty return AllCols
 # [df] ensure coherence of dtypes between different steps in df processing
 # [df] check read csv encoding cp852 for ref table read
+# [dir_structure] add extensions layer to Other category 
 
 # add
 # [Category 1]
@@ -51,6 +54,11 @@ from utils.json import load_json, save_json
 #      |__EarliestYear
 #         |__Category Specific Dim
 
+# https://tedboy.github.io/python_stdlib/generated/generated/os.stat_result.html
+StatFields = Literal[
+    "st_mode", "st_ino", "st_dev", "st_nlink", "st_uid", "st_gid", "st_size", "st_atime", "st_mtime", "st_ctime"
+]
+
 EXIFTOOL_PATH = "D:/Development/Software/Projects/file_organiser/bin/exif/exiftool(-k).exe"
 EXIFTOOL_ARGS = ["-j", "-G", "-all", "--File:Directory"]
 EXIFTOOL_ENCODING = "utf-8"
@@ -59,6 +67,7 @@ EXIFTOOL_BATCH_SIZE = 50
 FALLBACK_CATEGORY = "Other"
 
 OPERATIONS = {"copy": copy, "move": move}
+
 REGISTRY_SCHEMA = {
     c.ROOT: "str",
     c.FILE_PATH: "str",
@@ -80,18 +89,20 @@ class Config:
 ########### HELPERS ###########
 ###############################
 
-def get_country(lat: float, lon: float, geocoder: RGeocoder) -> str | None:
-    if pd.isna(lat) or pd.isna(lon):
-        return None
-    return geocoder.query([(lat, lon)])[0]["cc"]
-
-
 def latest_run_id() -> str:
     move_history = load_json("cache\\move_history.json")
     run_id = max(move_history.keys())
     if not run_id:
         raise ValueError("No runs to restore")
     return run_id
+
+
+def stat_to_dict(stat: os.stat_result) -> dict[StatFields, Any]:
+    return {attr: getattr(stat, attr) for attr in dir(stat) if attr.startswith("st")}
+
+def stat_records(stat: os.stat_result, fields: list[StatFields]) -> dict[StatFields, Any]:
+    return {field: getattr(stat, field) for field in fields}
+
 
 def collect_parents(paths: list[str]) -> dict[str: list[str]]:
     return {path: [parent for parent in get_parents(path) if parent in paths] for path in paths}
@@ -144,8 +155,12 @@ def execute_op(files_df: pd.DataFrame, register: Cache, metadata: Cache, op_func
     files_df["op_result"] = [op_func(src, dest) for src, dest in tqdm(src_dest_pairs, desc=op_name.capitalize(), bar_format=tqdm_bar())]
     print(bool_summary(files_df["op_result"], label={True: "done", False: "failed"}))
     files_df = files_df.loc[files_df["op_result"]]
-    files_df = add_os_stat(src_col=c.DEST_FILE_PATH, stat_to_dest_cols={"st_ino": c.DEST_INODE}).run(files_df)
-    files_df[c.DEST_FILE_ID] = (files_df[c.DEST_INODE_DEV].astype(str) + files_df[c.DEST_INODE].astype(str))
+
+    files_df[c.OS_STAT] = files_df[c.DEST_FILE_PATH].apply(os.stat).apply(stat_records, fields=["st_ino"])
+    files_df = files_df.join(pd.json_normalize(files_df[c.OS_STAT]))
+    files_df = files_df.rename(columns={"st_ino": c.DEST_INODE})
+    
+    files_df[c.DEST_FILE_ID] = files_df[c.DEST_INODE_DEV].astype(str) + files_df[c.DEST_INODE].astype(str)
     files_df = files_df.set_index(c.DEST_FILE_ID, drop=False)
 
     # Update cache
@@ -166,7 +181,6 @@ def execute_op(files_df: pd.DataFrame, register: Cache, metadata: Cache, op_func
         move_history = load_json("cache\\move_history.json")
         move_history[timestamp] = files_df[[c.ROOT, c.FILE_PATH]].to_dict(orient="index")
         save_json(move_history, "cache\\move_history.json")
-
 
 def save_summary(files_df: pd.DataFrame, timestamp) -> None:
     files_df = files_df.dropna(axis="columns", how="all")
@@ -240,7 +254,6 @@ def organise(
     ) -> None:
     
     # implement category consistency check
-    # save extensions under Other category
     
     print(f"{op_name.upper()} FILES")
 
@@ -280,7 +293,7 @@ def organise(
     tree = DirTree([src_root for src_root, parents in parents_lookup.items() if not parents])
     ordered = {path: parents for path, parents in sorted(parents_lookup.items(), key=lambda parents: parents[0])}
 
-    files_df = pd.DataFrame()
+    files_df = pd.DataFrame() 
     for root in ordered:
         subtree_files = tree.subtree_files(root)
         subtree_files_df = pd.DataFrame(subtree_files, columns=[c.FILE_PATH])
@@ -327,7 +340,9 @@ def organise(
     files_df[c.EXIF_ARGS] = "".join(EXIFTOOL_ARGS)
     files_df[c.DEST_ROOT] = dest_root
     files_df[c.DEST_INODE_DEV] = os.stat(dest_root).st_dev
-    files_df = add_os_stat(c.FILE_PATH, {"st_dev": c.INODE_DEV , "st_ino": c.INODE, "st_size": c.SIZE, "st_mtime": c.MODIFIED_AT}).run(files_df) 
+    files_df[c.OS_STAT] = files_df[c.FILE_PATH].apply(os.stat).apply(stat_records, fields=["st_dev", "st_ino", "st_size", "st_mtime"])
+    files_df = files_df.join(pd.json_normalize(files_df[c.OS_STAT]))
+    files_df = files_df.rename(columns={"st_dev": c.INODE_DEV , "st_ino": c.INODE, "st_size": c.SIZE, "st_mtime": c.MODIFIED_AT})
     files_df[c.FILE_NAME_LOWER] = files_df[c.FILE_NAME].str.lower()
     files_df[c.FILE_NAME_NUM] = files_df.groupby(c.FILE_NAME_LOWER).cumcount().astype(str).replace("0", pd.NA)
     files_df[c.DEST_FILE_NAME] = (files_df[c.FILE_STEM] + "_" + files_df[c.FILE_NAME_NUM] + files_df[c.FILE_EXT]).fillna(files_df[c.FILE_NAME])
@@ -364,6 +379,7 @@ def organise(
 
     # Resolve dest dir schema
     subsets = []
+    date_parser = DateParser()
     for cat, subset_df in files_df.groupby(c.FILE_CATEGORY):
         required_dims = [dim for dim, enabled in dir_structure.get(cat, {}).items() if enabled]
         for dim in required_dims:
@@ -375,17 +391,42 @@ def organise(
                     subset_df[c.FILE_HASH_DUP] = subset_df.loc[subset_df[c.SIZE_DUP], c.FILE_HASH].duplicated(keep="first")
                     subset_df[c.FILE_HASH_DUP_LABEL] = subset_df[c.FILE_HASH_DUP].map({True: "dup", False: "unique"}).fillna("unique")
                 elif dim == c.EARLIEST_YEAR:
-                    date_cols = date_filter.select(subset_df.columns)
-                    subset_df = add_earliest_year(date_cols, dim, DateParser()).run(subset_df)
-                elif dim == c.IMAGE_COUNTRY:
-                    geocoder = RGeocoder(mode=1, verbose=False)
-                    subset_df[c.IMAGE_COUNTRY] = [get_country(lat, lon, geocoder) for lat, lon in zip(subset_df[c.EXIF_GPS_LATITUDE], subset_df[c.EXIF_GPS_LONGITUDE])]
+                    # Select date columns
+                    dt_cols = subset_df.columns[subset_df.columns.str.contains('|'.join([*CREATE_DT_KW, *ACCESS_DT_KW, *MODIFY_DT_KW]), case=False)]
+                    # Cast and normalize dt columns
+                    subset_df[dt_cols] = subset_df[dt_cols].astype(str).replace([*DT_NULLS, ''], np.nan)
+                    #
+                    for dt_col in dt_cols:
+                        subset_df[dt_col] = pd.to_datetime(
+                            subset_df[dt_col]
+                            .str.removesuffix('Z')
+                            .str.removesuffix('--200')
+                            .str.removeprefix("D:")
+                            .str.replace('T', ' ')
+                            .dropna()
+                            .apply(date_parser.parse)
+                        )
+                    # Define earliest year
+                    subset_df[c.EARLIEST_YEAR] = subset_df[dt_cols].min(axis=1).dt.year
+                elif dim == c.COUNTRY:
+                    mask = subset_df[c.EXIF_GPS_LAT].notna() & subset_df[c.EXIF_GPS_LONG].notna()
+                    mask_index = mask.index[mask]
+                    subset_df[c.LAT_LONG] = pd.Series(zip(subset_df.loc[mask, c.EXIF_GPS_LAT], subset_df.loc[mask, c.EXIF_GPS_LONG]), index=mask_index)
+                    subset_df[c.GEO_DATA] = pd.Series(rg.search(subset_df.loc[mask, c.LAT_LONG].tolist(), mode=1, verbose=False), index=mask_index)
+                    subset_df[c.COUNTRY] = subset_df[c.GEO_DATA].str.get("cc")
                 elif dim == c.WORKSHEETS_COUNT:
-                    subset_df = add_n_worksheets([c.XML_HEADING_PAIRS], dim).run(subset_df)
+                    mask = subset_df[c.XML_HEADING_PAIRS].notna()
+                    subset_df[c.XML_HEADING_PAIRS] = subset_df.loc[mask, c.XML_HEADING_PAIRS].apply(lambda pairs: dict(zip(pairs[::2], pairs[1::2])))
+                    subset_df[c.WORKSHEETS_COUNT] = pd.json_normalize(subset_df.loc[mask, c.XML_HEADING_PAIRS]).filter(items=["Листы", "Worksheets"]).sum(axis=1)
                 else:
                     raise ValueError(f"Calculation logic is absent for {dim}")
-        subset_df = build_path([c.DEST_ROOT, c.FILE_CATEGORY, *required_dims, c.DEST_FILE_NAME], c.DEST_FILE_PATH).run(subset_df)
+        # Build destination file path
+        subset_df[c.DEST_FILE_PATH] = (
+            subset_df[[c.DEST_ROOT, c.FILE_CATEGORY, *required_dims, c.DEST_FILE_NAME]]
+            .apply(lambda parts: os.sep.join(parts.dropna().astype(str)), axis=1)
+        )
         subsets.append(subset_df)
+    # Assemble files dataframe
     files_df = pd.concat(subsets)
 
     # Run operation pipeline
@@ -465,3 +506,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+    
