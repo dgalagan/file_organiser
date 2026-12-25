@@ -54,9 +54,7 @@ from utils.json import load_json, save_json
 #         |__Category Specific Dim
 
 # https://tedboy.github.io/python_stdlib/generated/generated/os.stat_result.html
-StatFields = Literal[
-    "st_mode", "st_ino", "st_dev", "st_nlink", "st_uid", "st_gid", "st_size", "st_atime", "st_mtime", "st_ctime"
-]
+StatFields = Literal["st_mode", "st_ino", "st_dev", "st_nlink", "st_uid", "st_gid", "st_size", "st_atime", "st_mtime", "st_ctime"]
 
 EXIFTOOL_PATH = "D:/Development/Software/Projects/file_organiser/bin/exif/exiftool(-k).exe"
 EXIFTOOL_ARGS = ["-j", "-G", "-all", "--File:Directory"]
@@ -123,7 +121,6 @@ def remove_dirs_between(root_file_pairs: list[tuple[str, str]]) -> pd.Series:
     dirpaths = dirs_between(root_file_pairs)
     rm_results = {dirpath: remove_dir(dirpath) for dirpath in tqdm(dirpaths, desc="Remove dirs", bar_format=tqdm_bar())}
     return pd.Series(rm_results, dtype=bool)
-
 
 def execute_op(files_df: pd.DataFrame, register: Cache, metadata: Cache, op_func: Callable, timestamp) -> None:
     # needed columns: 
@@ -417,7 +414,7 @@ def organise(
             .apply(lambda parts: os.sep.join(parts.dropna().astype(str)), axis=1)
         )
         subsets.append(subset_df)
-    # Assemble files dataframe
+    # Reassemble files dataframe
     files_df = pd.concat(subsets)
 
     # Run operation pipeline
