@@ -2,8 +2,8 @@ import argparse
 from cli.components import bool_summary, tqdm_bar
 from settings.constants import OUTPUT_DIR_PATH, REGISTER_PATH, METADATA_PATH, EXT_TO_CATEGORY_PATH, DIR_STRUCTURE_PATH
 from core.cache import Cache
-from core.col_names import ColNames as c, add_prefix
-from core.col_filter_presets import  metadata_filter, CREATE_DT_KW, ACCESS_DT_KW, MODIFY_DT_KW
+from settings.col_names import ColNames as c, add_prefix
+from settings.col_filter_presets import  metadata_filter, CREATE_DT_KW, ACCESS_DT_KW, MODIFY_DT_KW
 from core.dir_tree import DirTree
 from core.parser import DateParser, DT_NULLS
 from core.exif import Exif
@@ -32,7 +32,6 @@ from utils.json import load_json, save_json
 # [info] File Category becomes primary key and will be used as base dir hierarchy dimension under which all other dimensions will be stored
 # [info] level-position on the global ruler (levels from drive)
 # [info] depth-subtree depth below dir (dir itself = 0)
-
 # [error] df.loc[mask, col] = [(0,0)] * len(subset) does not work "Must have equal len keys and value when setting with an ndarray"
 
 # [scan_directories] instead of os.walk(), create recursion based on os.scandir()
@@ -55,9 +54,7 @@ from utils.json import load_json, save_json
 #         |__Category Specific Dim
 
 # https://tedboy.github.io/python_stdlib/generated/generated/os.stat_result.html
-StatFields = Literal[
-    "st_mode", "st_ino", "st_dev", "st_nlink", "st_uid", "st_gid", "st_size", "st_atime", "st_mtime", "st_ctime"
-]
+StatFields = Literal["st_mode", "st_ino", "st_dev", "st_nlink", "st_uid", "st_gid", "st_size", "st_atime", "st_mtime", "st_ctime"]
 
 EXIFTOOL_PATH = "D:/Development/Software/Projects/file_organiser/bin/exif/exiftool(-k).exe"
 EXIFTOOL_ARGS = ["-j", "-G", "-all", "--File:Directory"]
@@ -96,13 +93,8 @@ def latest_run_id() -> str:
         raise ValueError("No runs to restore")
     return run_id
 
-
-def stat_to_dict(stat: os.stat_result) -> dict[StatFields, Any]:
-    return {attr: getattr(stat, attr) for attr in dir(stat) if attr.startswith("st")}
-
 def stat_records(stat: os.stat_result, fields: list[StatFields]) -> dict[StatFields, Any]:
     return {field: getattr(stat, field) for field in fields}
-
 
 def collect_parents(paths: list[str]) -> dict[str: list[str]]:
     return {path: [parent for parent in get_parents(path) if parent in paths] for path in paths}
@@ -115,10 +107,6 @@ def needs_disk_space(src_dev_id: pd.Series, dest_dev_id: pd.Series, op_name: str
 def check_drive_space(files_df: pd.DataFrame) -> None:
     by_dev_id = files_df.groupby(c.DEST_INODE_DEV).agg(dest_root=(c.DEST_ROOT, "first"), required_space=(c.SIZE, "sum"))
     by_dev_id.apply(lambda row: ensure_drive_space(row["dest_root"], row["required_space"]), axis=1)
-
-def column_map(key: pd.Series, value: pd.Series) -> dict[str, str]:
-    return dict(zip(key, value))
-
 
 def dirs_between(root_file_pairs: list[tuple[str, str]]) -> list[str]:
     filedirs = set()
@@ -133,7 +121,6 @@ def remove_dirs_between(root_file_pairs: list[tuple[str, str]]) -> pd.Series:
     dirpaths = dirs_between(root_file_pairs)
     rm_results = {dirpath: remove_dir(dirpath) for dirpath in tqdm(dirpaths, desc="Remove dirs", bar_format=tqdm_bar())}
     return pd.Series(rm_results, dtype=bool)
-
 
 def execute_op(files_df: pd.DataFrame, register: Cache, metadata: Cache, op_func: Callable, timestamp) -> None:
     # needed columns: 
@@ -249,7 +236,7 @@ def organise(
         dest_root: str,
         config: Config,
         op_name: str = "copy",
-        file_categories: None | list[str] = None,
+        file_categories: list[str] | None = None,
         clear_cache: bool = False,
     ) -> None:
     
@@ -427,7 +414,7 @@ def organise(
             .apply(lambda parts: os.sep.join(parts.dropna().astype(str)), axis=1)
         )
         subsets.append(subset_df)
-    # Assemble files dataframe
+    # Reassemble files dataframe
     files_df = pd.concat(subsets)
 
     # Run operation pipeline
@@ -507,4 +494,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-    

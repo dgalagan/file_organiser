@@ -1,6 +1,5 @@
 from cli.components import Colored, Ansi
 from cli.tokens import Icon
-import pandas as pd
 import sys
 
 WARNING_ICON = Colored(text=Icon.WARNING, color_code=Ansi.YELLOW)
@@ -13,7 +12,6 @@ def request_move_approval() -> None:
     response = input(f"{WARNING_ICON} Source files will be permanently deleted. Proceed? [y/N]: ").strip().lower()
     if response != 'y':
         sys.exit(0)
-
 
 def request_depth(depths: list[int]) -> int | None:
     min_depth = min(depths)

@@ -1,4 +1,3 @@
-import string
 from typing import Optional
 
 ESC = "\033"
@@ -20,10 +19,6 @@ def padding(text: str, width: int):
     return f"{text:<{width}}"
 
 
-
-def lowercase_text(text: str) -> str:
-    return text.lower() if isinstance(text, str) else ''
-
 def uppercase_text(text: str) -> str:
     return text.upper() if isinstance(text, str) else ''
 
@@ -41,15 +36,6 @@ def split_text(text: str, separator: Optional[str] = None) -> str:
         return text
     return text.split(separator)
 
-def replace(text: str, old: str, new: str) -> str:
-    return text.replace(old, new)
-
-def count_char(text: str, char:str) -> int:
-    return text.count(char)
-
 def count_letters(text: str) -> int:
     is_letters = [char.isalpha() for char in text]
     return (sum(is_letters))
-
-def find_char_pos(text: str, char: str) -> int:
-    return text.find(char)

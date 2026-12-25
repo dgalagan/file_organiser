@@ -1,4 +1,4 @@
-from core.col_names import ColNames
+from settings.col_names import ColNames
 from dataclasses import dataclass
 from dataframe.write import JSONWriter
 from dataframe.load import JSONLoader
@@ -6,7 +6,6 @@ import os
 import pandas as pd
 from utils.checks import ensure_not_empty
 from typing import Self
-
 
 @dataclass
 class Cache:

@@ -1,4 +1,4 @@
-from core.col_names import ColNames
+from settings.col_names import ColNames
 from dataframe.col_filter import NameFilter, KeywordFilter, CombinedFilter
 
 CREATE_DT_KW: list[str] = ["createdate", "creationdate", "createddatetime", "datetimeoriginal", "datetimedigitized", "datetimecreated"]
