@@ -32,7 +32,6 @@ from utils.json import load_json, save_json
 # [info] File Category becomes primary key and will be used as base dir hierarchy dimension under which all other dimensions will be stored
 # [info] level-position on the global ruler (levels from drive)
 # [info] depth-subtree depth below dir (dir itself = 0)
-
 # [error] df.loc[mask, col] = [(0,0)] * len(subset) does not work "Must have equal len keys and value when setting with an ndarray"
 
 # [scan_directories] instead of os.walk(), create recursion based on os.scandir()
@@ -98,7 +97,6 @@ def latest_run_id() -> str:
 
 def stat_records(stat: os.stat_result, fields: list[StatFields]) -> dict[StatFields, Any]:
     return {field: getattr(stat, field) for field in fields}
-
 
 def collect_parents(paths: list[str]) -> dict[str: list[str]]:
     return {path: [parent for parent in get_parents(path) if parent in paths] for path in paths}
@@ -241,7 +239,7 @@ def organise(
         dest_root: str,
         config: Config,
         op_name: str = "copy",
-        file_categories: None | list[str] = None,
+        file_categories: list[str] | None = None,
         clear_cache: bool = False,
     ) -> None:
     
@@ -499,4 +497,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-    
