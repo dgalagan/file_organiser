@@ -96,10 +96,6 @@ def latest_run_id() -> str:
         raise ValueError("No runs to restore")
     return run_id
 
-
-def stat_to_dict(stat: os.stat_result) -> dict[StatFields, Any]:
-    return {attr: getattr(stat, attr) for attr in dir(stat) if attr.startswith("st")}
-
 def stat_records(stat: os.stat_result, fields: list[StatFields]) -> dict[StatFields, Any]:
     return {field: getattr(stat, field) for field in fields}
 
@@ -115,10 +111,6 @@ def needs_disk_space(src_dev_id: pd.Series, dest_dev_id: pd.Series, op_name: str
 def check_drive_space(files_df: pd.DataFrame) -> None:
     by_dev_id = files_df.groupby(c.DEST_INODE_DEV).agg(dest_root=(c.DEST_ROOT, "first"), required_space=(c.SIZE, "sum"))
     by_dev_id.apply(lambda row: ensure_drive_space(row["dest_root"], row["required_space"]), axis=1)
-
-def column_map(key: pd.Series, value: pd.Series) -> dict[str, str]:
-    return dict(zip(key, value))
-
 
 def dirs_between(root_file_pairs: list[tuple[str, str]]) -> list[str]:
     filedirs = set()
