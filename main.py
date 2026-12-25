@@ -376,6 +376,7 @@ def organise(
     # Enrich files with exif metadata
     metadata_cols = metadata_filter.select(metadata.data.columns)
     files_df = files_df.merge(metadata.data[metadata_cols], how="left", left_index=True, right_index=True)
+    files_df = files_df.dropna(axis=1)
 
     # Resolve dest dir schema
     subsets = []
@@ -393,9 +394,9 @@ def organise(
                 elif dim == c.EARLIEST_YEAR:
                     # Select date columns
                     dt_cols = subset_df.columns[subset_df.columns.str.contains('|'.join([*CREATE_DT_KW, *ACCESS_DT_KW, *MODIFY_DT_KW]), case=False)]
-                    # Cast and normalize dt columns
+                    # Cast and normalize date columns
                     subset_df[dt_cols] = subset_df[dt_cols].astype(str).replace([*DT_NULLS, ''], np.nan)
-                    #
+                    # Convert date strings into timezone naive datetime object
                     for dt_col in dt_cols:
                         subset_df[dt_col] = pd.to_datetime(
                             subset_df[dt_col]

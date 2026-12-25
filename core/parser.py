@@ -53,7 +53,7 @@ class DateParser:
     def __init__(self):
         self.failed: list[str] = []
 
-    def parse(self, dt_str: str) -> float | None:
+    def parse(self, dt_str: str) -> dt.datetime | None:
         
         if not isinstance(dt_str, str):
             return None
