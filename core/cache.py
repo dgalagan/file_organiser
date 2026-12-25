@@ -7,7 +7,6 @@ import pandas as pd
 from utils.checks import ensure_not_empty
 from typing import Self
 
-
 @dataclass
 class Cache:
     path: str
