@@ -55,15 +55,13 @@ from dataclasses import dataclass
 
 # https://tedboy.github.io/python_stdlib/generated/generated/os.stat_result.html
 StatFields = Literal["st_mode", "st_ino", "st_dev", "st_nlink", "st_uid", "st_gid", "st_size", "st_atime", "st_mtime", "st_ctime"]
+OPERATIONS = {"copy": copy, "move": move}
+FALLBACK_CATEGORY = "Other"
 
 EXIFTOOL_PATH = "D:/Development/Software/Projects/file_organiser/bin/exif/exiftool(-k).exe"
 EXIFTOOL_ARGS = ["-j", "-G", "-all", "--File:Directory"]
 EXIFTOOL_ENCODING = "utf-8"
 EXIFTOOL_BATCH_SIZE = 50
-
-FALLBACK_CATEGORY = "Other"
-
-OPERATIONS = {"copy": copy, "move": move}
 
 REGISTRY_SCHEMA = {
     c.ROOT: "str",
@@ -360,7 +358,7 @@ def organise(
     files_df = files_df.dropna(axis=1, how="all")
 
     # Resolve dest dir schema
-    subsets = []
+    subsets: list[pd.DataFrame] = []
     date_parser = DateParser()
     for cat, subset_df in files_df.groupby(c.FILE_CATEGORY):
         required_dims = [dim for dim, enabled in dir_structure.get(cat, {}).items() if enabled]
@@ -408,9 +406,8 @@ def organise(
             .apply(lambda parts: os.sep.join(parts.dropna().astype(str)), axis=1)
         )
         subsets.append(subset_df)
-    # Reassemble files dataframe
+    # Reassemble subsets into files dataframe
     files_df = pd.concat(subsets)
-
     # Run operation pipeline
     execute_op(files_df, register, metadata, op_func, timestamp)
     # Save summary
