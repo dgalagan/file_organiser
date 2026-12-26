@@ -26,7 +26,7 @@ DB,SQLite,Database File,Database
 DESKTOP,Linux,Linux Shortcut / Launcher,Application
 DJVU,"DjVu Viewer, SumatraPDF",DjVu files,Ebook
 DLL,Windows,Dynamic Link Library,Application
-DOC,Microsoft Word,Microsoft Word 97–2003 Document,Documents-Word
+DOC,Microsoft Word,Microsoft Word 97-2003 Document,Documents-Word
 DOCX,Microsoft Word,Microsoft Word Open XML Document,Documents-Word
 DOTM,Microsoft Word,Microsoft Word Macro-Enabled Template,Documents-Word
 DOWNLOAD,Other,Other,Other
@@ -88,7 +88,7 @@ PDF,"Adobe Acrobat, Foxit Reader, Preview, Web Browsers",Portable Document Forma
 PKL,VS Code,Python Pickle File,Data-Other
 PNG,"Paint, Photoshop, Windows Photos, Preview",Portable Network Graphics,Image
 POTX,Microsoft Power Point,PowerPoint Macro-Enabled Template,Data-PowerPoint
-PPT,Microsoft Power Point,Microsoft PowerPoint 97–2003 Presentation,Data-PowerPoint
+PPT,Microsoft Power Point,Microsoft PowerPoint 97-2003 Presentation,Data-PowerPoint
 PPTM,Microsoft Power Point,PowerPoint Macro-Enabled Presentation,Data-PowerPoint
 PPTX,Microsoft Power Point,Microsoft PowerPoint Open XML Presentation,Data-PowerPoint
 PS1,Windows,Windows PowerShell,Script
@@ -124,7 +124,7 @@ URL,Other,Other,Other
 WAV,"VLC, Windows Media Player",Waveform Audio File Format,Audio
 WMV,"VLC, Windows Media Player",Windows Media Video,Video
 X32,Quiz Interactive App,Plugin,Application
-XLS,Microsoft Excel,Microsoft Excel 97–2003 Workbook,Data-Excel
+XLS,Microsoft Excel,Microsoft Excel 97-2003 Workbook,Data-Excel
 XLSB,Microsoft Excel,Microsoft Excel Binary Workbook,Data-Excel
 XLSM,Microsoft Excel,Microsoft Excel Open XML Macro-Enabled Workbook,Data-Excel
 XLSX,Microsoft Excel,Microsoft Excel Open XML Spreadsheet,Data-Excel
@@ -133,7 +133,3 @@ XZ,Linux,XZ Compressed File,Application
 XZM,Linux,Linux System Module,Application
 YML,VS Code,YAML Files,Data-Other
 ZIP,"WinRAR, 7-Zip, Windows Explorer",ZIP Archive,Archive
-DOT,,,Other
-WIZ,,,Other
-PPS,,,Other
-XLA,,,Other

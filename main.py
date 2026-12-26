@@ -1,5 +1,6 @@
 import argparse
-from settings.constants import OUTPUT_DIR_PATH, REGISTER_PATH, METADATA_PATH, EXT_TO_CATEGORY_PATH, DIR_STRUCTURE_PATH
+from settings.constants import OUTPUT_DIR_PATH
+from settings.config import Config, load_config
 from settings.col_names import ColNames as c
 from settings.col_names import add_prefix
 from settings.col_filter_presets import  metadata_filter, CREATE_DT_KW, ACCESS_DT_KW, MODIFY_DT_KW
@@ -7,9 +8,6 @@ from cli.components import bool_summary, tqdm_bar
 from core.cache import Cache
 from core.dir_tree import DirTree
 from core.parser import DateParser, DT_NULLS
-from core.exif import Exif
-from dataframe.write import JSONWriter
-from dataframe.load import JSONLoader
 import numpy as np
 import time
 import os
@@ -21,7 +19,7 @@ from utils.checks import ensure_not_empty, ensure_drive_space
 from utils.prompts import request_move_approval, request_depth
 from utils.path import  get_stem, get_ext, path_depth, depth_from_path, move, copy, remove_dir, get_parents, calc_file_hash
 from utils.json import load_json, save_json
-from dataclasses import dataclass
+
 ###############################
 ############ TO-DO ############
 ###############################
@@ -56,28 +54,9 @@ from dataclasses import dataclass
 # https://tedboy.github.io/python_stdlib/generated/generated/os.stat_result.html
 StatFields = Literal["st_mode", "st_ino", "st_dev", "st_nlink", "st_uid", "st_gid", "st_size", "st_atime", "st_mtime", "st_ctime"]
 OPERATIONS = {"copy": copy, "move": move}
-FALLBACK_CATEGORY = "Other"
-
-EXIFTOOL_PATH = "D:/Development/Software/Projects/file_organiser/bin/exif/exiftool(-k).exe"
+DEFAULT_CATEGORY = "Other"
 EXIFTOOL_ARGS = ["-j", "-G", "-all", "--File:Directory"]
-EXIFTOOL_ENCODING = "utf-8"
-EXIFTOOL_BATCH_SIZE = 50
 
-REGISTRY_SCHEMA = {
-    c.ROOT: "str",
-    c.FILE_PATH: "str",
-    c.MODIFIED_AT: "float64",
-    c.SIZE: "int64",
-    c.EXIF_ARGS: "str"
-}
-
-@dataclass
-class Config:
-    register: Cache
-    metadata: Cache
-    exif: Exif
-    ref: pd.DataFrame
-    dir_structure: dict[str, list[tuple[str, bool]]]
 ###############################
 ########### HELPERS ###########
 ###############################
@@ -258,7 +237,7 @@ def organise(
     
     # Load dir structure
     dir_structure = config.dir_structure
-    ref_df = config.ref.set_index(c.FILE_EXT)
+    category_by_ext = config.category_by_ext
 
     # Normalize incoming paths
     src_roots = list(set(os.path.normpath(src_root) for src_root in src_roots))
@@ -283,8 +262,7 @@ def organise(
         subtree_files_df[c.FILE_STEM] = subtree_files_df[c.FILE_NAME].apply(get_stem)
         subtree_files_df[c.FILE_EXT] = subtree_files_df[c.FILE_NAME].apply(get_ext)
         subtree_files_df[c.FILE_EXT_UPPER] = subtree_files_df[c.FILE_EXT].str.lstrip('.').str.upper()
-        subtree_files_df = subtree_files_df.merge(ref_df[c.FILE_CATEGORY], how="left", left_on=c.FILE_EXT_UPPER, right_index=True)
-        subtree_files_df[c.FILE_CATEGORY] = subtree_files_df[c.FILE_CATEGORY].fillna(FALLBACK_CATEGORY)
+        subtree_files_df[c.FILE_CATEGORY] = subtree_files_df[c.FILE_EXT_UPPER].map(category_by_ext).fillna(DEFAULT_CATEGORY)
 
         if file_categories:
             subtree_files_df = subtree_files_df.loc[subtree_files_df[c.FILE_CATEGORY].isin(file_categories)]
@@ -361,7 +339,7 @@ def organise(
     subsets: list[pd.DataFrame] = []
     date_parser = DateParser()
     for cat, subset_df in files_df.groupby(c.FILE_CATEGORY):
-        required_dims = [dim for dim, enabled in dir_structure.get(cat, {}).items() if enabled]
+        required_dims = dir_structure.get(cat, [])
         for dim in required_dims:
             feature = subset_df.get(dim, pd.Series())
             if feature.empty:
@@ -420,19 +398,18 @@ def organise(
 ###############################
 
 def main():
+    # load config
+    config = load_config()
+
     parser = argparse.ArgumentParser(description="File organiser")
     subparsers = parser.add_subparsers(dest="command", required=True, help="Select mode")
-
-    # load ref data
-    ref_data = pd.read_csv(EXT_TO_CATEGORY_PATH, encoding="cp852") # review  ecnoding issue
-    file_categories = sorted(ref_data[c.FILE_CATEGORY].unique())
 
     # organise command
     org = subparsers.add_parser("organise")
     org.add_argument("--src", required=True, nargs="+", help="Source directories")
     org.add_argument("--dest", required=True, help="Destination directory")
     org.add_argument("--op", choices=OPERATIONS, default="copy")
-    org.add_argument("--cat", choices=file_categories, nargs="+", default=None, help="Select file category")
+    org.add_argument("--cat", choices=sorted({*config.category_by_ext.values(), DEFAULT_CATEGORY}), nargs="+", help="Select file categories")
     org.add_argument("--clear", action="store_true", help="Clear cache tables")
 
     # reorganise command
@@ -447,18 +424,6 @@ def main():
     res.add_argument("--op", choices=OPERATIONS, default="move")
 
     args = parser.parse_args()
-
-    # prepare config
-    json_loader = JSONLoader(orient="index")
-    json_writer = JSONWriter(orient="index", force_ascii=False)
-
-    config = Config(
-        register=Cache(path=REGISTER_PATH, writer=json_writer, loader=json_loader, schema=REGISTRY_SCHEMA),
-        metadata=Cache(path=METADATA_PATH, writer=json_writer, loader=json_loader, schema=None),
-        exif=Exif(path=EXIFTOOL_PATH, encoding=EXIFTOOL_ENCODING, batch_size=EXIFTOOL_BATCH_SIZE),
-        ref=ref_data,
-        dir_structure=load_json(DIR_STRUCTURE_PATH),
-    )
 
     if args.command == "organise":
        organise(
