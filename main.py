@@ -8,7 +8,7 @@ from core.cache import Cache
 from core.dir_tree import DirTree
 from core.parser import DateParser, DT_NULLS
 from core.exif import Exif
-from dataframe.write import CSVWriter, JSONWriter
+from dataframe.write import JSONWriter
 from dataframe.load import JSONLoader
 import numpy as np
 import time
@@ -79,7 +79,6 @@ class Config:
     metadata: Cache
     exif: Exif
     ref: pd.DataFrame
-    csv_writer: CSVWriter
     dir_structure: dict[str, list[tuple[str, bool]]]
 ###############################
 ########### HELPERS ###########
@@ -168,12 +167,6 @@ def execute_op(files_df: pd.DataFrame, register: Cache, metadata: Cache, op_func
         move_history[timestamp] = files_df[[c.ROOT, c.FILE_PATH]].to_dict(orient="index")
         save_json(move_history, "cache\\move_history.json")
 
-def save_summary(files_df: pd.DataFrame, timestamp) -> None:
-    files_df = files_df.dropna(axis="columns", how="all")
-    report_path = os.path.join(OUTPUT_DIR_PATH, f"{timestamp}{os.sep}organise.csv") # distinguish between restore and organise
-    CSVWriter(encoding="utf-8-sig").save(files_df, report_path)
-    print(f"Summary saved -> {report_path}")
-
 ###############################
 ####### FUNCTIONALITY #########
 ###############################
@@ -228,7 +221,9 @@ def restore(
     # Run operation pipeline
     execute_op(files_df, register, metadata, op_func, timestamp)
     # Save summary
-    save_summary(files_df, timestamp)
+    report_path = os.path.join(OUTPUT_DIR_PATH, str(timestamp), "organise.csv")
+    files_df.to_csv(report_path, encoding="utf-8-sig")
+    print(f"Report saved: {report_path}")
 
 def organise(
         src_roots: list[str],
@@ -419,7 +414,9 @@ def organise(
     # Run operation pipeline
     execute_op(files_df, register, metadata, op_func, timestamp)
     # Save summary
-    save_summary(files_df, timestamp)
+    report_path = os.path.join(OUTPUT_DIR_PATH, str(timestamp), "organise.csv")
+    files_df.to_csv(report_path, encoding="utf-8-sig")
+    print(f"Report saved: {report_path}")
 
 ###############################
 ############# MAIN ############
@@ -463,7 +460,6 @@ def main():
         metadata=Cache(path=METADATA_PATH, writer=json_writer, loader=json_loader, schema=None),
         exif=Exif(path=EXIFTOOL_PATH, encoding=EXIFTOOL_ENCODING, batch_size=EXIFTOOL_BATCH_SIZE),
         ref=ref_data,
-        csv_writer=CSVWriter(encoding="utf-8-sig"),
         dir_structure=load_json(DIR_STRUCTURE_PATH),
     )
 
