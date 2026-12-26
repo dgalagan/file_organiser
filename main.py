@@ -1,13 +1,13 @@
 import argparse
-from cli.components import bool_summary, tqdm_bar
 from settings.constants import OUTPUT_DIR_PATH, REGISTER_PATH, METADATA_PATH, EXT_TO_CATEGORY_PATH, DIR_STRUCTURE_PATH
-from core.cache import Cache
-from settings.col_names import ColNames as c, add_prefix
+from settings.col_names import ColNames as c
+from settings.col_names import add_prefix
 from settings.col_filter_presets import  metadata_filter, CREATE_DT_KW, ACCESS_DT_KW, MODIFY_DT_KW
+from cli.components import bool_summary, tqdm_bar
+from core.cache import Cache
 from core.dir_tree import DirTree
 from core.parser import DateParser, DT_NULLS
 from core.exif import Exif
-from dataclasses import dataclass
 from dataframe.write import CSVWriter, JSONWriter
 from dataframe.load import JSONLoader
 import numpy as np
@@ -21,7 +21,7 @@ from utils.checks import ensure_not_empty, ensure_drive_space
 from utils.prompts import request_move_approval, request_depth
 from utils.path import  get_stem, get_ext, path_depth, depth_from_path, move, copy, remove_dir, get_parents, calc_file_hash
 from utils.json import load_json, save_json
-
+from dataclasses import dataclass
 ###############################
 ############ TO-DO ############
 ###############################
@@ -81,7 +81,6 @@ class Config:
     ref: pd.DataFrame
     csv_writer: CSVWriter
     dir_structure: dict[str, list[tuple[str, bool]]]
-
 ###############################
 ########### HELPERS ###########
 ###############################
@@ -363,7 +362,7 @@ def organise(
     # Enrich files with exif metadata
     metadata_cols = metadata_filter.select(metadata.data.columns)
     files_df = files_df.merge(metadata.data[metadata_cols], how="left", left_index=True, right_index=True)
-    files_df = files_df.dropna(axis=1)
+    files_df = files_df.dropna(axis=1, how="all")
 
     # Resolve dest dir schema
     subsets = []
@@ -462,8 +461,8 @@ def main():
     config = Config(
         register=Cache(path=REGISTER_PATH, writer=json_writer, loader=json_loader, schema=REGISTRY_SCHEMA),
         metadata=Cache(path=METADATA_PATH, writer=json_writer, loader=json_loader, schema=None),
-        ref=ref_data,
         exif=Exif(path=EXIFTOOL_PATH, encoding=EXIFTOOL_ENCODING, batch_size=EXIFTOOL_BATCH_SIZE),
+        ref=ref_data,
         csv_writer=CSVWriter(encoding="utf-8-sig"),
         dir_structure=load_json(DIR_STRUCTURE_PATH),
     )
