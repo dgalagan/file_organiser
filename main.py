@@ -1,9 +1,10 @@
 import argparse
 from settings.constants import OUTPUT_DIR_PATH
-from settings.config import Config, load_config
+from settings.config import Config
 from settings.col_names import ColNames as c
 from settings.col_names import add_prefix
 from settings.col_filter_presets import  metadata_filter, CREATE_DT_KW, ACCESS_DT_KW, MODIFY_DT_KW
+from settings.storage import Storage
 from cli.components import bool_summary, tqdm_bar
 from core.cache import Cache
 from core.dir_tree import DirTree
@@ -150,19 +151,21 @@ def execute_op(files_df: pd.DataFrame, register: Cache, metadata: Cache, op_func
 
 def reorganise(
         dir_path: str,
-        config: Config,
+        storage: Storage | None = None,
+        config: Config | None = None,
      ) -> None:
     return organise(
         src_roots=[dir_path],
         dest_root=dir_path,
         op_name="move",
+        storage=storage,
         config=config,
     )
 
 def restore(
         run_id: str,
-        config: Config,
-        op_name: str = "move"
+        op_name: str = "move",
+        storage: Storage | None = None,
     ) -> None:
 
     print(f"{op_name.upper()} FILES")
@@ -175,9 +178,10 @@ def restore(
 
     if op_name == "move":
         request_move_approval()
-    
-    # Load cache
-    register, metadata = config.register, config.metadata
+
+    # Load storage
+    if storage:
+        exif, register = storage.exif, storage.register
     
     # if not os.path.exists(data_path):
     #     raise FileNotFoundError(f"Report not found: {data_path}")
@@ -196,7 +200,7 @@ def restore(
     files_df[c.FILE_ID] = files_df.index
     
     # Run operation pipeline
-    execute_op(files_df, register, metadata, op_func, timestamp)
+    execute_op(files_df, register, exif, op_func, timestamp)
     # Save summary
     report_path = os.path.join(OUTPUT_DIR_PATH, str(timestamp), "organise.csv")
     files_df.to_csv(report_path, encoding="utf-8-sig")
@@ -205,10 +209,12 @@ def restore(
 def organise(
         src_roots: list[str],
         dest_root: str,
-        config: Config,
+        *,
         op_name: str = "copy",
         file_categories: list[str] | None = None,
         clear_cache: bool = False,
+        storage: Storage | None = None,
+        config: Config | None = None,
     ) -> None:
     
     # implement category consistency check
@@ -224,16 +230,17 @@ def organise(
     if op_name == "move":
         request_move_approval()
 
-    # Load cache
-    register, metadata = config.register, config.metadata
-    
+    # Load storage
+    if storage:
+        exif, register = storage.exif, storage.register
+
     # Clear cache tables if requested
     if clear_cache:
-        metadata.clear()
+        exif.clear()
         register.clear()
     
     # Load external service
-    exif = config.exif
+    exiftool = config.exiftool
     
     # Load dir structure
     dir_structure = config.dir_structure
@@ -318,7 +325,7 @@ def organise(
 
         # Extract exif metadata
         files_to_exif = files_df.loc[~found, c.FILE_PATH].to_list()
-        exif_results = list(tqdm(exif.extract(files_to_exif, args=EXIFTOOL_ARGS), total=len(files_to_exif), desc="Extract EXIF", bar_format=tqdm_bar()))
+        exif_results = list(tqdm(exiftool.extract(files_to_exif, args=EXIFTOOL_ARGS), total=len(files_to_exif), desc="Extract EXIF", bar_format=tqdm_bar()))
         exif_df = pd.DataFrame(exif_results).rename(columns={"SourceFile": c.FILE_PATH})
         exif_df[c.FILE_PATH] = exif_df[c.FILE_PATH].apply(os.path.normpath)
         exif_df = exif_df.merge(files_df[[c.FILE_ID, c.FILE_PATH]], how="left", on=c.FILE_PATH).set_index(c.FILE_ID)
@@ -328,11 +335,11 @@ def organise(
         new = exif_df.index.difference(in_cache.index)
         updated = exif_df.index.intersection(in_cache.index)
         register.add(files_df.loc[new, register.data.columns]).update(files_df.loc[updated, register.data.columns]) # ensure dtype alignment
-        metadata.add(exif_df.loc[new]).update(exif_df.loc[updated]) # ensure dtype alignment
+        exif.add(exif_df.loc[new]).update(exif_df.loc[updated]) # ensure dtype alignment
 
     # Enrich files with exif metadata
-    metadata_cols = metadata_filter.select(metadata.data.columns)
-    files_df = files_df.merge(metadata.data[metadata_cols], how="left", left_index=True, right_index=True)
+    metadata_cols = metadata_filter.select(exif.data.columns)
+    files_df = files_df.merge(exif.data[metadata_cols], how="left", left_index=True, right_index=True)
     files_df = files_df.dropna(axis=1, how="all")
 
     # Resolve dest dir schema
@@ -361,6 +368,7 @@ def organise(
                             .str.removesuffix('--200')
                             .str.removeprefix("D:")
                             .str.replace('T', ' ')
+                            # add str[:10].replace("-", ":").str.cat(str[10:])
                             .dropna()
                             .apply(date_parser.parse)
                         )
@@ -387,7 +395,7 @@ def organise(
     # Reassemble subsets into files dataframe
     files_df = pd.concat(subsets)
     # Run operation pipeline
-    execute_op(files_df, register, metadata, op_func, timestamp)
+    execute_op(files_df, register, exif, op_func, timestamp)
     # Save summary
     report_path = os.path.join(OUTPUT_DIR_PATH, str(timestamp), "organise.csv")
     files_df.to_csv(report_path, encoding="utf-8-sig")
@@ -397,9 +405,10 @@ def organise(
 ############# MAIN ############
 ###############################
 
-def main():
-    # load config
-    config = load_config()
+def main() -> None:
+    project_root = os.path.dirname(__file__)
+    config = Config.load(config_dir=os.path.join(project_root, "settings"))
+    storage = Storage.load(storage_dir=os.path.join(project_root, "storage"))
 
     parser = argparse.ArgumentParser(description="File organiser")
     subparsers = parser.add_subparsers(dest="command", required=True, help="Select mode")
@@ -421,7 +430,6 @@ def main():
     res = subparsers.add_parser("restore")
     res.add_argument("--run_id", help="Data for restore")
     res.add_argument("--last", action="store_true", help="Restore from last run")
-    res.add_argument("--op", choices=OPERATIONS, default="move")
 
     args = parser.parse_args()
 
@@ -429,22 +437,23 @@ def main():
        organise(
             src_roots=args.src,
             dest_root=args.dest,
-            config=config,
             op_name=args.op,
             file_categories=args.cat,
             clear_cache=args.clear,
+            storage=storage,
+            config=config,
         )
     elif args.command == "reorganise":
         reorganise(
             dir_path=args.dir_path,
-            config=config,
             clear_cache=args.clear,
+            storage=storage,
+            config=config,
         )
     elif args.command == "restore":
         restore(
             run_id=latest_run_id() if args.last else args.run_id,
-            op_name=args.op,
-            config=config
+            storage=storage,
         )
     else:
         print(args.command)
