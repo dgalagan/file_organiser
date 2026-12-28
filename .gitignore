@@ -1,6 +1,6 @@
 __pycache__
 input/test.csv
-cache/
+storage/
 output/
 bin/
 .env

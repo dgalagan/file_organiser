@@ -1,29 +1,23 @@
-from settings.col_names import ColNames
 from dataclasses import dataclass
-from dataframe.write import JSONWriter
-from dataframe.load import JSONLoader
+import json
 import os
 import pandas as pd
-from utils.checks import ensure_not_empty
+from settings.col_names import ColNames
 from typing import Self
+from utils.checks import ensure_not_empty
 
 @dataclass
 class Cache:
     path: str
-    loader: JSONLoader
-    writer: JSONWriter
     schema: dict[ColNames, str] = None
     data: pd.DataFrame = None
 
-    def __post_init__(self):
-        if not os.path.exists(self.path):
-            os.makedirs(os.path.dirname(self.path), exist_ok=True)
-            self.data = pd.DataFrame()
-        else:
-            self.data = self.loader.load(self.path)
+    def _empty(self) -> None:
+        self.data = pd.DataFrame(columns=list(self.schema.keys())).astype(self.schema) if self.schema else pd.DataFrame()
 
-        if self.data.empty and self.schema:
-            self.data = self.data.reindex(columns=list(self.schema)).astype(self.schema)
+    def _apply_schema(self) -> None:
+        if self.schema:
+            self.data = self.data.astype(self.schema)
 
     def _require_loaded(self) -> None:
         if self.data is None:
@@ -33,13 +27,13 @@ class Cache:
         self._require_loaded()
         ensure_not_empty(self.data)
 
-    def _apply_schema(self):
-        if self.schema:
-            self.data = self.data.astype(self.schema)
-
-    def clear(self) -> None:
-         self.data = pd.DataFrame(columns=list(self.schema.keys())).astype(self.schema) if self.schema else pd.DataFrame()
-         return self
+    def load(self) -> Self:
+        try:
+            self.data = pd.read_json(self.path, orient="index")
+            self._apply_schema()
+        except FileNotFoundError:
+            self._empty()
+        return self
 
     def add(self, new_entries: pd.DataFrame) -> Self:
         self._require_loaded()
@@ -67,6 +61,13 @@ class Cache:
         self.data = self.data.drop(index=entry_ids, errors="ignore")
         return self
 
-    def save(self, dropna: bool = False) -> None:
+    def clear(self) -> Self:
+         self._empty
+         return self
+
+    def save(self) -> None:
         self._require_loaded()
-        self.writer.save(self.data, self.path, dropna=dropna)
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        records = {file_id: {k: v for k, v in record.items() if pd.notnull(v)} for file_id, record in self.data.to_dict(orient="index").items()}
+        with open(self.path, "w") as f:
+            json.dump(records, f, indent=4, ensure_ascii=False)
