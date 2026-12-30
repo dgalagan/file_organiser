@@ -14,8 +14,8 @@ REGISTER_SCHEMA: dict[ColNames, str] = {
 
 @dataclass
 class Storage:
-    EXIF_NAME: ClassVar[str] = "exif_cache.json"
-    REGISTER_NAME: ClassVar[str] = "register_cache.json"
+    EXIF_CACHE_FILE: ClassVar[str] = "exif_cache.json"
+    REGISTER_CACHE_FILE: ClassVar[str] = "register_cache.json"
     
     exif: Cache | None = None
     register: Cache | None = None
@@ -23,6 +23,6 @@ class Storage:
     @classmethod
     def load(cls, storage_dir: str) -> "Storage":
         return cls(
-            exif=Cache(path=os.path.join(storage_dir, cls.EXIF_NAME)).load(),
-            register=Cache(path=os.path.join(storage_dir, cls.REGISTER_NAME), schema=REGISTER_SCHEMA).load()
+            exif=Cache(path=os.path.join(storage_dir, cls.EXIF_CACHE_FILE)).load(),
+            register=Cache(path=os.path.join(storage_dir, cls.REGISTER_CACHE_FILE), schema=REGISTER_SCHEMA).load()
         )

@@ -1,14 +1,5 @@
 import argparse
-from settings.constants import OUTPUT_DIR_PATH
-from settings.config import Config
-from settings.col_names import ColNames as c
-from settings.col_names import add_prefix
-from settings.col_filter_presets import  metadata_filter, CREATE_DT_KW, ACCESS_DT_KW, MODIFY_DT_KW
-from settings.storage import Storage
-from cli.components import bool_summary, tqdm_bar
-from core.cache import Cache
-from core.dir_tree import DirTree
-from core.parser import DateParser, DT_NULLS
+import hashlib
 import numpy as np
 import time
 import os
@@ -16,6 +7,16 @@ import pandas as pd
 import reverse_geocoder as rg
 from typing import Any, Callable, Literal
 from tqdm import tqdm
+from cli.components import bool_summary, tqdm_bar
+from core.dir_tree import DirTree
+from core.parser import DateParser, DT_NULLS
+from core.cache import Cache
+from settings.constants import OUTPUT_DIR_PATH
+from settings.config import Config
+from settings.col_names import ColNames as c
+from settings.col_names import add_prefix
+from settings.col_filter_presets import  metadata_filter, CREATE_DT_KW, ACCESS_DT_KW, MODIFY_DT_KW
+from settings.storage import Storage
 from utils.checks import ensure_not_empty, ensure_drive_space
 from utils.prompts import request_move_approval, request_depth
 from utils.path import  get_stem, get_ext, path_depth, depth_from_path, move, copy, remove_dir, get_parents, calc_file_hash
@@ -98,13 +99,18 @@ def remove_dirs_between(root_file_pairs: list[tuple[str, str]]) -> pd.Series:
     rm_results = {dirpath: remove_dir(dirpath) for dirpath in tqdm(dirpaths, desc="Remove dirs", bar_format=tqdm_bar())}
     return pd.Series(rm_results, dtype=bool)
 
-def execute_op(files_df: pd.DataFrame, register: Cache, metadata: Cache, op_func: Callable, timestamp) -> None:
+def execute_op(files_df: pd.DataFrame, storage: Storage, op_func: Callable, timestamp) -> None:
     # needed columns: 
     # ColNames.ROOT, dest(ColNames.ROOT), dest(ColNames.INODE_DEV)
     # ColNames.FILE_ID, ColNames.FILE_PATH, dest(ColNames.FILE_PATH), ColNames.SIZE
     # file id changes on copy, or on move between drives
-
+    
+    # Load operation name
     op_name = op_func.__name__
+
+    # Load storage
+    storage = storage or Storage()
+    exif, register = storage.exif, storage.register
     
     if op_name == "move":
         files_df["requires_space"] = files_df[c.INODE_DEV] != files_df[c.DEST_INODE_DEV]
@@ -130,8 +136,8 @@ def execute_op(files_df: pd.DataFrame, register: Cache, metadata: Cache, op_func
     upd_subset = files_df[[c.DEST_ROOT, c.DEST_FILE_PATH]].rename(columns=lambda col: col.removeprefix("Dest"))
     clone_ids_map = dict(zip(files_df.loc[files_df["requires_space"], c.FILE_ID], files_df.loc[files_df["requires_space"], c.DEST_FILE_ID]))
     delete_ids = list(clone_ids_map) if op_name =="move" else []
-    for cache, dropna in [(register, False), (metadata, True)]:
-        cache.clone(clone_ids_map).delete(delete_ids).update(upd_subset).save(dropna=dropna)
+    for cache in (register, exif):
+        cache.clone(clone_ids_map).delete(delete_ids).update(upd_subset).save()
 
     if op_name == "move":
         
@@ -151,6 +157,7 @@ def execute_op(files_df: pd.DataFrame, register: Cache, metadata: Cache, op_func
 
 def reorganise(
         dir_path: str,
+        *,
         storage: Storage | None = None,
         config: Config | None = None,
      ) -> None:
@@ -164,6 +171,7 @@ def reorganise(
 
 def restore(
         run_id: str,
+        *,
         op_name: str = "move",
         storage: Storage | None = None,
     ) -> None:
@@ -180,8 +188,8 @@ def restore(
         request_move_approval()
 
     # Load storage
-    if storage:
-        exif, register = storage.exif, storage.register
+    storage = storage or Storage()
+    register = storage.register
     
     # if not os.path.exists(data_path):
     #     raise FileNotFoundError(f"Report not found: {data_path}")
@@ -200,7 +208,7 @@ def restore(
     files_df[c.FILE_ID] = files_df.index
     
     # Run operation pipeline
-    execute_op(files_df, register, exif, op_func, timestamp)
+    execute_op(files_df, storage, op_func, timestamp)
     # Save summary
     report_path = os.path.join(OUTPUT_DIR_PATH, str(timestamp), "organise.csv")
     files_df.to_csv(report_path, encoding="utf-8-sig")
@@ -216,14 +224,12 @@ def organise(
         storage: Storage | None = None,
         config: Config | None = None,
     ) -> None:
-    
-    # implement category consistency check
-    
+
     print(f"{op_name.upper()} FILES")
 
     # Record start timestamp in nanoseconds
     timestamp = time.time_ns()
-    
+
     # Load operation
     op_func = OPERATIONS[op_name]
 
@@ -231,18 +237,19 @@ def organise(
         request_move_approval()
 
     # Load storage
-    if storage:
-        exif, register = storage.exif, storage.register
+    storage = storage or Storage()
+    exif, register = storage.exif, storage.register
 
     # Clear cache tables if requested
     if clear_cache:
         exif.clear()
         register.clear()
-    
+
     # Load external service
     exiftool = config.exiftool
-    
-    # Load dir structure
+
+    # Load config
+    config = config or Config()
     dir_structure = config.dir_structure
     category_by_ext = config.category_by_ext
 
@@ -250,7 +257,7 @@ def organise(
     src_roots = list(set(os.path.normpath(src_root) for src_root in src_roots))
     dest_root = os.path.normpath(dest_root)
     is_reorganise = src_roots == [dest_root]
-    
+
     # Relate the source dirs to each other by their paths alone: going up a path
     # needs no disk access, while finding children would require walking the disk.
     # Each source dir maps to its ancestors among the source dirs, nearest first.
@@ -290,7 +297,7 @@ def organise(
             if user_depth is None:
                 print("Directory skipped")
                 continue
-                
+
             subtree_files_df = subtree_files_df.loc[subtree_files_df[c.FILE_DIR_DEPTH].isin(list(range(user_depth + 1)))]
             files_df = pd.concat([files_df, subtree_files_df], ignore_index=True)
 
@@ -301,7 +308,6 @@ def organise(
     ensure_not_empty(files_df, name="files")
 
     # Pre-processing
-    files_df[c.EXIF_ARGS] = "".join(EXIFTOOL_ARGS)
     files_df[c.DEST_ROOT] = dest_root
     files_df[c.DEST_INODE_DEV] = os.stat(dest_root).st_dev
     files_df[c.OS_STAT] = files_df[c.FILE_PATH].apply(os.stat).apply(stat_records, fields=["st_dev", "st_ino", "st_size", "st_mtime"])
@@ -314,35 +320,54 @@ def organise(
     files_df = files_df.set_index(c.FILE_ID, drop=False)
 
     # Identify new and changed files
-    in_cache = register.data.loc[register.data.index.intersection(files_df.index)]
-    date_match = files_df[c.MODIFIED_AT].eq(in_cache[c.MODIFIED_AT])
-    size_match = files_df[c.SIZE].eq(in_cache[c.SIZE])
-    args_match = files_df[c.EXIF_ARGS].eq(in_cache[c.EXIF_ARGS])
-    found = date_match | size_match | args_match # True for cached and unchanged
-    print(bool_summary(found, desc="Check cache", label={True: "found", False: "not found"}))
+    if register is not None:
+        new_idx = files_df.index.difference(register.data.index)
+        cached_idx = files_df.index.intersection(register.data.index)
+        date_change = files_df.loc[cached_idx, c.MODIFIED_AT].ne(register.data.loc[cached_idx, c.MODIFIED_AT])
+        size_change = files_df.loc[cached_idx, c.SIZE].ne(register.data.loc[cached_idx, c.SIZE])
+        changed = date_change | size_change
+        changed_idx = changed[changed].index
+        print(bool_summary(~changed, desc="Check cache entries", label={True: "fresh", False: "stale"}))
+        register.add(files_df.loc[new_idx, register.data.columns]).update(files_df.loc[changed_idx, register.data.columns]) #cache
 
-    if not found.all():
+    new_idx = files_df.index
+    changed_idx = files_df.index[:0]
+    if exif is not None:
+        new_idx = files_df.index.difference(exif.data.index)
+        cached_idx = files_df.index.intersection(exif.data.index)
+        date_change = files_df.loc[cached_idx, c.MODIFIED_AT].ne(exif.data.loc[cached_idx, c.MODIFIED_AT])
+        size_change = files_df.loc[cached_idx, c.SIZE].ne(exif.data.loc[cached_idx, c.SIZE])
+        changed = date_change | size_change
+        changed_idx = changed[changed].index
 
-        # Extract exif metadata
-        files_to_exif = files_df.loc[~found, c.FILE_PATH].to_list()
-        exif_results = list(tqdm(exiftool.extract(files_to_exif, args=EXIFTOOL_ARGS), total=len(files_to_exif), desc="Extract EXIF", bar_format=tqdm_bar()))
-        exif_df = pd.DataFrame(exif_results).rename(columns={"SourceFile": c.FILE_PATH})
-        exif_df[c.FILE_PATH] = exif_df[c.FILE_PATH].apply(os.path.normpath)
-        exif_df = exif_df.merge(files_df[[c.FILE_ID, c.FILE_PATH]], how="left", on=c.FILE_PATH).set_index(c.FILE_ID)
-        print(bool_summary(exif_df[c.FILE_PATH].notna()))
+    # Extract exif metadata
+    exif_df = pd.DataFrame()
+    if exiftool is not None:
+        exif_idx = exif.data.loc[new_idx.union(changed_idx)]
+        files_for_exif = files_df.loc[exif_idx, c.FILE_PATH].to_list()
+        if files_for_exif:
+            exif_results = list(tqdm(
+                exiftool.extract(files_for_exif, args=EXIFTOOL_ARGS),
+                total=len(files_for_exif),
+                desc="Extract EXIF",
+                bar_format=tqdm_bar(),
+            ))
+            exif_df = pd.DataFrame(exif_results).rename(columns={"SourceFile": c.FILE_PATH})
+            exif_df[c.FILE_PATH] = exif_df[c.FILE_PATH].apply(os.path.normpath)
+            exif_df = exif_df.merge(files_df[[c.FILE_ID, c.FILE_PATH, c.MODIFIED_AT, c.SIZE, c.EXIF_ARGS]], how="left", on=c.FILE_PATH)
+            exif_df = exif_df.set_index(c.FILE_ID)
+            exif_df = exif_df.dropna(axis=1, how="all")
+            print(bool_summary(exif_df[c.FILE_PATH].notna()))
 
-        # Update cache
-        new = exif_df.index.difference(in_cache.index)
-        updated = exif_df.index.intersection(in_cache.index)
-        register.add(files_df.loc[new, register.data.columns]).update(files_df.loc[updated, register.data.columns]) # ensure dtype alignment
-        exif.add(exif_df.loc[new]).update(exif_df.loc[updated]) # ensure dtype alignment
+    if exif is not None:
+        exif.add(exif_df[exif_df.index.isin(new_idx)]).update(exif_df[exif_df.index.isin(changed_idx)]) #cache
+        exif_df = exif.data
+    
+    # Enrich files df with exif metadata
+    metadata_cols = metadata_filter.select(exif_df.columns)
+    files_df = files_df.merge(exif_df[metadata_cols], how="left", left_index=True, right_index=True)
 
-    # Enrich files with exif metadata
-    metadata_cols = metadata_filter.select(exif.data.columns)
-    files_df = files_df.merge(exif.data[metadata_cols], how="left", left_index=True, right_index=True)
-    files_df = files_df.dropna(axis=1, how="all")
-
-    # Resolve dest dir schema
+    # Build destination file path
     subsets: list[pd.DataFrame] = []
     date_parser = DateParser()
     for cat, subset_df in files_df.groupby(c.FILE_CATEGORY):
@@ -368,7 +393,7 @@ def organise(
                             .str.removesuffix('--200')
                             .str.removeprefix("D:")
                             .str.replace('T', ' ')
-                            # add str[:10].replace("-", ":").str.cat(str[10:])
+                            # .str[:10].replace("-", ":").str.cat(subset_df[dt_col].str[10:])
                             .dropna()
                             .apply(date_parser.parse)
                         )
@@ -385,17 +410,16 @@ def organise(
                     subset_df[c.XML_HEADING_PAIRS] = subset_df.loc[mask, c.XML_HEADING_PAIRS].apply(lambda pairs: dict(zip(pairs[::2], pairs[1::2])))
                     subset_df[c.WORKSHEETS_COUNT] = pd.json_normalize(subset_df.loc[mask, c.XML_HEADING_PAIRS]).filter(items=["Листы", "Worksheets"]).sum(axis=1)
                 else:
-                    raise ValueError(f"Calculation logic is absent for {dim}")
-        # Build destination file path
+                    raise ValueError(f"Calculation logic is absent for '{dim}'")
         subset_df[c.DEST_FILE_PATH] = (
             subset_df[[c.DEST_ROOT, c.FILE_CATEGORY, *required_dims, c.DEST_FILE_NAME]]
             .apply(lambda parts: os.sep.join(parts.dropna().astype(str)), axis=1)
         )
         subsets.append(subset_df)
-    # Reassemble subsets into files dataframe
+    # Reassemble files dataframe
     files_df = pd.concat(subsets)
     # Run operation pipeline
-    execute_op(files_df, register, exif, op_func, timestamp)
+    execute_op(files_df, storage, op_func, timestamp)
     # Save summary
     report_path = os.path.join(OUTPUT_DIR_PATH, str(timestamp), "organise.csv")
     files_df.to_csv(report_path, encoding="utf-8-sig")
@@ -406,9 +430,13 @@ def organise(
 ###############################
 
 def main() -> None:
+    exif_args_hash = hashlib.sha1("".join(EXIFTOOL_ARGS).encode()).hexdigest()
     project_root = os.path.dirname(__file__)
     config = Config.load(config_dir=os.path.join(project_root, "settings"))
-    storage = Storage.load(storage_dir=os.path.join(project_root, "storage"))
+    storage = Storage(
+        register=Cache(os.path.join(project_root, "storage", "register_cache.json")),
+        exif=Cache(os.path.join(project_root, "storage", f"exif_cache_{exif_args_hash}.json"))
+    )
 
     parser = argparse.ArgumentParser(description="File organiser")
     subparsers = parser.add_subparsers(dest="command", required=True, help="Select mode")
